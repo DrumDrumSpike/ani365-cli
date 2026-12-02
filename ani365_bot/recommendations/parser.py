@@ -7,6 +7,10 @@ import json
 class ParseError(ValueError):
     """The model output is not a usable subset of the candidate ids."""
 
+    def __init__(self, message, *, invalid_ids=()):
+        super().__init__(message)
+        self.invalid_ids = tuple(str(value) for value in invalid_ids if str(value).isdigit())
+
 
 def _candidate_id(raw_id):
     if isinstance(raw_id, bool) or isinstance(raw_id, float) or raw_id is None:
@@ -46,7 +50,7 @@ def parse_picks(payload, candidate_ids):
             raise ParseError("pick is not an object")
         identifier = _candidate_id(item.get("id"))
         if identifier not in allowed or identifier in seen:
-            raise ParseError("id is not a distinct candidate")
+            raise ParseError("id is not a distinct candidate", invalid_ids=(identifier,))
         reason = item.get("reason")
         if not isinstance(reason, str):
             raise ParseError("missing reason")

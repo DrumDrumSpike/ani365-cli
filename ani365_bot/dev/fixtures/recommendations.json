@@ -1,0 +1,392 @@
+{
+  "shikimori_user_id": "9001",
+  "rates": [
+    {
+      "id": "1",
+      "target_id": "101",
+      "status": "completed",
+      "score": 9,
+      "episodes": 12,
+      "updated_at": "2024-06-01T00:00:00Z",
+      "title": "Неоновый город"
+    },
+    {
+      "id": "2",
+      "target_id": "102",
+      "status": "completed",
+      "score": 8,
+      "episodes": 13,
+      "updated_at": "2024-05-01T00:00:00Z",
+      "title": "Тихая школа"
+    },
+    {
+      "id": "3",
+      "target_id": "103",
+      "status": "completed",
+      "score": 7,
+      "episodes": 12,
+      "updated_at": "2024-04-01T00:00:00Z",
+      "title": "Обычный день"
+    },
+    {
+      "id": "4",
+      "target_id": "104",
+      "status": "completed",
+      "score": 6,
+      "episodes": 11,
+      "updated_at": "2023-12-01T00:00:00Z",
+      "title": "Средняя драма"
+    },
+    {
+      "id": "5",
+      "target_id": "105",
+      "status": "completed",
+      "score": 10,
+      "episodes": 12,
+      "updated_at": "2025-01-15T00:00:00Z",
+      "title": "Любимая романтика"
+    },
+    {
+      "id": "6",
+      "target_id": "106",
+      "status": "dropped",
+      "score": 3,
+      "episodes": 2,
+      "updated_at": "2023-08-01T00:00:00Z",
+      "title": "Брошенный хоррор"
+    },
+    {
+      "id": "7",
+      "target_id": "107",
+      "status": "planned",
+      "score": 0,
+      "episodes": 0,
+      "updated_at": "2025-02-01T00:00:00Z",
+      "title": "Уже в планах"
+    },
+    {
+      "id": "8",
+      "target_id": "108",
+      "status": "watching",
+      "score": 8,
+      "episodes": 4,
+      "updated_at": "2025-03-01T00:00:00Z",
+      "title": "Смотрю корт"
+    }
+  ],
+  "anime": [
+    {
+      "id": "101",
+      "mal_id": "1001",
+      "title": "Неоновый город",
+      "score": 8.4,
+      "kind": "tv",
+      "status": "released",
+      "episodes": 12,
+      "franchise": "neon-city",
+      "year": 2018,
+      "description": "Город в неоне и дожде, без спойлеров.",
+      "genres": [
+        {"id": "24", "name": "Фантастика", "kind": "genre"},
+        {"id": "18", "name": "Меха", "kind": "genre"}
+      ],
+      "similar": ["304"],
+      "related": [
+        {
+          "relation": "sequel",
+          "anime": {
+            "id": "201",
+            "mal_id": "2001",
+            "title": "Неоновый город: продолжение",
+            "kind": "tv",
+            "year": 2020,
+            "status": "released",
+            "episodes": 13
+          }
+        }
+      ]
+    },
+    {
+      "id": "102",
+      "mal_id": "1002",
+      "title": "Тихая школа",
+      "score": 7.9,
+      "kind": "tv",
+      "status": "released",
+      "episodes": 13,
+      "franchise": "quiet-school",
+      "year": 2017,
+      "description": "Школьные будни.",
+      "genres": [
+        {"id": "22", "name": "Романтика", "kind": "genre"},
+        {"id": "23", "name": "Школа", "kind": "theme"}
+      ],
+      "similar": [],
+      "related": []
+    },
+    {
+      "id": "103",
+      "mal_id": "1003",
+      "title": "Обычный день",
+      "score": 7.5,
+      "kind": "tv",
+      "status": "released",
+      "episodes": 12,
+      "franchise": "ordinary-day",
+      "year": 2016,
+      "description": "Спокойная повседневность.",
+      "genres": [
+        {"id": "36", "name": "Повседневность", "kind": "genre"},
+        {"id": "140", "name": "Иясикэй", "kind": "theme"}
+      ],
+      "similar": [],
+      "related": []
+    },
+    {
+      "id": "104",
+      "mal_id": "1004",
+      "title": "Средняя драма",
+      "score": 7.0,
+      "kind": "tv",
+      "status": "released",
+      "episodes": 11,
+      "franchise": "average-drama",
+      "year": 2015,
+      "description": "Обычная драма.",
+      "genres": [
+        {"id": "8", "name": "Драма", "kind": "genre"}
+      ],
+      "similar": [],
+      "related": []
+    },
+    {
+      "id": "105",
+      "mal_id": "1005",
+      "title": "Любимая романтика",
+      "score": 8.6,
+      "kind": "tv",
+      "status": "released",
+      "episodes": 12,
+      "franchise": "favorite-romance",
+      "year": 2019,
+      "description": "Тёплая история без спойлеров.",
+      "genres": [
+        {"id": "22", "name": "Романтика", "kind": "genre"},
+        {"id": "4", "name": "Комедия", "kind": "genre"}
+      ],
+      "similar": ["401"],
+      "related": []
+    },
+    {
+      "id": "106",
+      "mal_id": "1006",
+      "title": "Брошенный хоррор",
+      "score": 6.1,
+      "kind": "tv",
+      "status": "released",
+      "episodes": 12,
+      "franchise": "dropped-horror",
+      "year": 2014,
+      "description": "Мрачная история, которую бросили.",
+      "genres": [
+        {"id": "14", "name": "Ужасы", "kind": "genre"}
+      ],
+      "similar": [],
+      "related": []
+    },
+    {
+      "id": "107",
+      "mal_id": "1007",
+      "title": "Уже в планах",
+      "score": 7.2,
+      "kind": "tv",
+      "status": "released",
+      "episodes": 12,
+      "franchise": "already-planned",
+      "year": 2021,
+      "description": "Тайтл уже лежит в планах.",
+      "genres": [
+        {"id": "1", "name": "Экшен", "kind": "genre"}
+      ],
+      "similar": [],
+      "related": []
+    },
+    {
+      "id": "108",
+      "mal_id": "1008",
+      "title": "Смотрю корт",
+      "score": 7.8,
+      "kind": "tv",
+      "status": "released",
+      "episodes": 12,
+      "franchise": "court",
+      "year": 2022,
+      "description": "Спортивная история, сезон ещё не досмотрен.",
+      "genres": [
+        {"id": "30", "name": "Спорт", "kind": "genre"}
+      ],
+      "similar": [],
+      "related": [
+        {
+          "relation": "sequel",
+          "anime": {
+            "id": "208",
+            "mal_id": "2008",
+            "title": "Корт: следующий сезон",
+            "kind": "tv",
+            "year": 2024,
+            "status": "released",
+            "episodes": 12
+          }
+        }
+      ]
+    },
+    {
+      "id": "201",
+      "mal_id": "2001",
+      "title": "Неоновый город: продолжение",
+      "score": 8.2,
+      "kind": "tv",
+      "status": "released",
+      "episodes": 13,
+      "franchise": "neon-city",
+      "year": 2020,
+      "description": "Продолжение неонового города.",
+      "genres": [
+        {"id": "24", "name": "Фантастика", "kind": "genre"},
+        {"id": "18", "name": "Меха", "kind": "genre"}
+      ],
+      "similar": [],
+      "related": [
+        {"relation": "prequel", "anime": {"id": "101", "title": "Неоновый город", "kind": "tv", "year": 2018}}
+      ]
+    },
+    {
+      "id": "208",
+      "mal_id": "2008",
+      "title": "Корт: следующий сезон",
+      "score": 7.4,
+      "kind": "tv",
+      "status": "released",
+      "episodes": 12,
+      "franchise": "court",
+      "year": 2024,
+      "description": "Следующий сезон корта. Текущий ещё не досмотрен.",
+      "genres": [
+        {"id": "30", "name": "Спорт", "kind": "genre"}
+      ],
+      "similar": [],
+      "related": [
+        {"relation": "prequel", "anime": {"id": "108", "title": "Смотрю корт", "kind": "tv", "year": 2022}}
+      ]
+    },
+    {
+      "id": "301",
+      "mal_id": "3001",
+      "title": "После уроков",
+      "score": 8.0,
+      "kind": "tv",
+      "status": "released",
+      "episodes": 12,
+      "franchise": "after-class",
+      "year": 2019,
+      "description": "Школьная романтика и спокойные будни.",
+      "genres": [
+        {"id": "22", "name": "Романтика", "kind": "genre"},
+        {"id": "23", "name": "Школа", "kind": "theme"}
+      ],
+      "similar": [],
+      "related": []
+    },
+    {
+      "id": "302",
+      "mal_id": "3002",
+      "title": "Большая любовь",
+      "score": 8.3,
+      "kind": "movie",
+      "status": "released",
+      "episodes": 1,
+      "franchise": "big-love",
+      "year": 2016,
+      "description": "Романтическая история.",
+      "genres": [
+        {"id": "22", "name": "Романтика", "kind": "genre"}
+      ],
+      "similar": [],
+      "related": []
+    },
+    {
+      "id": "303",
+      "mal_id": "3003",
+      "title": "Лето на даче",
+      "score": 7.7,
+      "kind": "tv",
+      "status": "released",
+      "episodes": 12,
+      "franchise": "summer-house",
+      "year": 2021,
+      "description": "Тихое лето без громкого сюжета.",
+      "genres": [
+        {"id": "36", "name": "Повседневность", "kind": "genre"},
+        {"id": "140", "name": "Иясикэй", "kind": "theme"}
+      ],
+      "similar": [],
+      "related": []
+    },
+    {
+      "id": "304",
+      "mal_id": "3004",
+      "title": "Дождь и неон",
+      "score": 8.5,
+      "kind": "tv",
+      "status": "released",
+      "episodes": 12,
+      "franchise": "rain-neon",
+      "year": 2022,
+      "description": "Киберпанк: неон, дождь и механизмы.",
+      "genres": [
+        {"id": "24", "name": "Фантастика", "kind": "genre"},
+        {"id": "18", "name": "Меха", "kind": "genre"},
+        {"id": "38", "name": "Военное", "kind": "genre"}
+      ],
+      "similar": [],
+      "related": []
+    },
+    {
+      "id": "306",
+      "mal_id": "3006",
+      "title": "Новый корт",
+      "score": 7.6,
+      "kind": "tv",
+      "status": "released",
+      "episodes": 24,
+      "franchise": "new-court",
+      "year": 2020,
+      "description": "Командный спорт.",
+      "genres": [
+        {"id": "30", "name": "Спорт", "kind": "genre"},
+        {"id": "102", "name": "Командный спорт", "kind": "theme"}
+      ],
+      "similar": [],
+      "related": []
+    },
+    {
+      "id": "401",
+      "mal_id": "4001",
+      "title": "Соседи по парте",
+      "score": 8.1,
+      "kind": "tv",
+      "status": "released",
+      "episodes": 12,
+      "franchise": "desk-neighbors",
+      "year": 2018,
+      "description": "Похоже на любимую романтику: школа и тёплый тон.",
+      "genres": [
+        {"id": "22", "name": "Романтика", "kind": "genre"},
+        {"id": "23", "name": "Школа", "kind": "theme"}
+      ],
+      "similar": [],
+      "related": []
+    }
+  ]
+}

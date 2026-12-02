@@ -331,7 +331,10 @@
   function recommendationMoodKey(chips, note) {
     const chosen = (chips || []).filter(id => id && id !== 'any');
     const ids = chosen.length ? [...chosen].sort() : ['any'];
-    return ids.join(',') + '|' + cleanMoodNote(note).toLocaleLowerCase('ru').replace(/ё/g, 'е');
+    const raw = String(note || '');
+    const folded = cleanMoodNote(typeof raw.normalize === 'function' ? raw.normalize('NFKC') : raw)
+      .toLocaleLowerCase('ru').replace(/ё/g, 'е');
+    return ids.join(',') + '|' + folded;
   }
   let recommendationTimer;
   function openRecommendation(items, seriesId) {
@@ -351,7 +354,7 @@
         const verdict = pick.pair_skipped ? 'Пропущено' : pick.pair_rating ? `Оценка пары: ${pick.pair_rating}` : 'Без отзыва';
         const moodText = pick.mood_label && pick.mood_label !== 'Любое' ? ` · Настроение: ${esc(pick.mood_label)}` : '';
         const liked = (pick.items || []).filter(item => item.interested).map(item => item.title);
-        const body = pick.items && pick.items.length ? recommendationCards(pick.items) : '<p class="empty">В этой подборке не было тайтлов.</p>';
+        const body = pick.items && pick.items.length ? recommendationCards(pick.items) : `<p class="empty">${esc(pick.notice || 'В этой подборке не было тайтлов.')}</p>`;
         return `<section class="panel"><p class="meta">${esc(when)} · ${esc(verdict)}${moodText}${liked.length ? ` · Интересно: ${esc(liked.join(', '))}` : ''}</p>${body}</section>`;
       }).join('');
       root.innerHTML = `<section class="page-heading"><p class="eyebrow">${esc(source === 'xai' ? 'Grok' : 'ChatGPT')}</p><h1>История подборок</h1></section>${blocks || '<p class="empty">Пока нет прошлых подборок.</p>'}<button class="action secondary back">Назад</button>`;
@@ -388,10 +391,12 @@
       let moodNote = cleanMoodNote(remembered.note);
       const rememberMood = () => { state.recommendationMood = {chips: [...selectedMoods], note: moodNote}; };
       const moodKey = () => recommendationMoodKey([...selectedMoods], moodNote);
-      const moodActive = () => Boolean(job && (job.state === 'queued' || job.state === 'running') && (job.mood_key || 'any|') === moodKey());
+      const jobForMood = () => Boolean(job && (job.mood_key || 'any|') === moodKey());
+      const running = Boolean(job && (job.state === 'queued' || job.state === 'running'));
+      const moodActive = () => running && jobForMood();
       const active = moodActive();
       const moodStatus = job && job.mood_label && job.mood_label !== 'Любое' ? ` Настроение: ${job.mood_label}.` : '';
-      const statusText = !job ? '' : job.state === 'queued' ? `Подбор в очереди.${moodStatus} Можно закрыть приложение — запрос не продублируется.` : job.state === 'running' ? `Подбираем аниме.${moodStatus} Прошлая подборка остаётся на экране.` : job.state === 'failed' ? job.error_message || 'Не удалось подобрать аниме.' : '';
+      const statusText = !job ? '' : active && job.state === 'queued' ? `Подбор в очереди.${moodStatus} Можно закрыть приложение — запрос не продублируется.` : active && job.state === 'running' ? `Подбираем аниме.${moodStatus} Прошлая подборка остаётся на экране.` : jobForMood() && job.state === 'failed' ? job.error_message || 'Не удалось подобрать аниме.' : running ? `Для другого настроения подбор ещё идёт${job.mood_label ? `: ${job.mood_label}` : ''}.` : '';
       const remaining = Math.max(0, Number(current.daily_limit) - Number(current.daily_used));
       const continuations = data.continuations || [];
       const continuationBlock = continuations.length ? `<section class="panel"><h2>Вышло продолжение</h2><p class="meta">Следующий сезон того, что вы уже досмотрели. Это не занимает место в подборке.</p>${recommendationCards(continuations.map(item => ({...item, reason: item.caption || (item.after_title ? `Продолжение «${item.after_title}» · у тебя просмотрено` : '')})) )}</section>` : '';
@@ -401,7 +406,7 @@
         const pickMood = pick.mood_label && pick.mood_label !== 'Любое' ? `<p class="meta">Настроение: ${esc(pick.mood_label)}</p>` : '';
         pickBlock = `${pickMood}${recommendationCards(pick.items)}<section class="panel"><h2>Как вам пара?</h2><p class="meta">Оценка пары не меняет веса жанров. Она только передаётся в следующий запрос. Отметьте, что хочется посмотреть.</p><div class="score-row" id="pair-scores">${[1,2,3,4,5,6,7,8,9,10].map(score => `<button type="button" data-score="${score}" class="${pick.pair_rating === score ? 'selected' : ''}">${score}</button>`).join('')}</div><button class="action secondary" id="skip-pair">Пропустить</button><div>${pick.items.map(item => `<label><input type="checkbox" data-interest="${esc(item.shikimori_anime_id)}" ${item.interested ? 'checked' : ''}> ${esc(item.title)}</label><br>`).join('')}</div><button class="action" id="save-feedback">Сохранить отзыв</button><p class="meta" id="feedback-state">${esc(saved)}</p></section>`;
       } else if (pick) {
-        pickBlock = '<p class="empty">Сейчас нет тайтла, который хорошо подходит. Можно попробовать позже или другой источник.</p>';
+        pickBlock = `<p class="empty">${esc(pick.notice || 'Сейчас нет тайтла, который хорошо подходит. Можно сменить настроение или попробовать другой источник.')}</p>`;
       } else if (!active) {
         pickBlock = '<p class="empty">Нажмите «Подобрать аниме». Пришлём не больше двух тайтлов и коротко объясним, почему они могут вам зайти.</p>';
       }
@@ -467,7 +472,7 @@
         save.onclick = async () => { try { await send(false); } catch (error) { fail(error); } };
         root.querySelector('#skip-pair').onclick = async () => { try { await send(true); } catch (error) { fail(error); } };
       }
-      if (active || data.continuations_refreshing) recommendationTimer = setTimeout(() => { if (state.view === 'recommendations') recommendations(source); }, 3000);
+      if (running || data.continuations_refreshing) recommendationTimer = setTimeout(() => { if (state.view === 'recommendations') recommendations(source); }, 3000);
     } catch (error) { if (state.view === 'recommendations') fail(error); }
   }
   let seasonalTimer;

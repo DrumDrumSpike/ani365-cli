@@ -87,7 +87,9 @@ MOODS = {
     },
     "romance": {
         "label": "Романтика",
-        "search": "романтика",
+        # Title search for the word finds unrelated names («Романтика Троецарствия»),
+        # not the genre. The genre id query is the source.
+        "search": "",
         "primary": ("романтика", "romance"),
         "secondary": ("сёдзё", "седзё", "shoujo"),
     },
@@ -105,7 +107,8 @@ MOODS = {
     },
     "slice": {
         "label": "Повседневность",
-        "search": "повседневность",
+        # Same as romance: a title search returns names that merely contain the word.
+        "search": "",
         "primary": ("повседневность", "slice of life"),
         "secondary": (),
     },
@@ -118,6 +121,13 @@ MOODS = {
 }
 
 MOOD_CHOICES = [{"id": key, "label": value["label"]} for key, value in MOODS.items()]
+# Shikimori does not co-tag Romance (22) and Slice of Life (36): the top of each
+# list has no overlap, and a GraphQL genre filter of "22,36" is empty. Everyday
+# romance is tagged School (23) together with Romance. That bridge is only added
+# when both vibes are selected, so «Повседневность» alone stays Slice of Life.
+SCHOOL_GENRE_ID = "23"
+ROMANCE_GENRE_ID = "22"
+ROMANCE_SLICE_BRIDGE = f"{ROMANCE_GENRE_ID},{SCHOOL_GENRE_ID}"
 _NOTE_DROP = re.compile(r"[\x00-\x1f\x7f<>`«»]")
 _TOKEN = re.compile(r"[0-9A-Za-zА-Яа-яЁё-]{4,}")
 _NOTE_STOPWORDS = frozenset({
@@ -175,11 +185,8 @@ def normalize_mood(mood):
     }
 
 
-def genre_ids_for(mood):
-    """Genre/theme ids for a chosen mood, plus obvious words in the free-text note.
-
-    An unmatched note does not add ids. The caller still passes that note to the model.
-    """
+def _active_chips(mood):
+    """Chosen vibe chips plus obvious words in the free-text note."""
     mood = mood if isinstance(mood, dict) and "chips" in mood else normalize_mood(mood)
     chips = [chip for chip in mood.get("chips") or () if chip in MOOD_GENRE_IDS]
     note = _fold(mood.get("note") or "")
@@ -187,12 +194,36 @@ def genre_ids_for(mood):
         for chip, words in NOTE_KEYWORDS.items():
             if chip not in chips and any(word in note for word in words):
                 chips.append(chip)
+    return chips
+
+
+def genre_ids_for(mood):
+    """Genre/theme ids for a chosen mood, plus obvious words in the free-text note.
+
+    An unmatched note does not add ids. The caller still passes that note to the model.
+    """
     ids = []
-    for chip in chips:
+    for chip in _active_chips(mood):
         for genre_id in MOOD_GENRE_IDS.get(chip, ()):
             if genre_id not in ids and genre_id != AWARD_WINNING_ID:
                 ids.append(genre_id)
     return tuple(ids)
+
+
+def genre_queries_for(mood):
+    """Catalog filters for a mood. A multi-vibe bridge comes before the single ids.
+
+    Each entry is one Shikimori ``genre`` string. A comma is AND inside that
+    query. Separate entries are gathered independently and ranked later.
+    """
+    chips = _active_chips(mood)
+    queries = []
+    if "romance" in chips and "slice" in chips:
+        queries.append(ROMANCE_SLICE_BRIDGE)
+    for genre_id in genre_ids_for(mood):
+        if genre_id not in queries:
+            queries.append(genre_id)
+    return tuple(queries)
 
 
 def mood_searches(mood):
@@ -262,27 +293,44 @@ def _note_hits(blob, note):
 
 
 def apply_mood(candidates, mood):
-    """Keep vibe matches. A few strong matches outrank a pile of loose ones."""
+    """Keep vibe matches. Several vibes prefer titles that hit every one of them.
+
+    A title that hits one vibe of a combination still stays when the catalog has
+    fewer than ``PRIMARY_POOL`` titles hitting all of them. Romance and Slice of
+    Life are that case: Shikimori does not put both tags on the same title, so
+    dropping partial matches would leave an empty pool.
+    """
     mood = mood if isinstance(mood, dict) and "open" in mood else normalize_mood(mood)
     rows = [candidate for candidate in candidates or () if isinstance(candidate, dict)]
-    chips = [chip for chip in mood.get("chips") or () if chip in MOOD_GENRE_IDS]
+    chips = _active_chips(mood)
     note = mood.get("note") or ""
-    if note:
-        for chip, words in NOTE_KEYWORDS.items():
-            if chip not in chips and any(word in _fold(note) for word in words):
-                chips.append(chip)
     if mood.get("open") or not chips:
         return [{**candidate, "_mood": 0} for candidate in rows]
-    primary, secondary = [], []
+    full, partial, loose = [], [], []
+    blend = "romance" in chips and "slice" in chips
     for candidate in rows:
         blob = _blob(candidate)
         genre_ids = _genre_ids(candidate)
         note_hits = _note_hits(blob, note)
-        score = max((_chip_score(blob, chip, note_hits, genre_ids) for chip in chips), default=note_hits)
-        if score >= 2:
-            primary.append({**candidate, "_mood": score})
-        elif score == 1:
-            secondary.append({**candidate, "_mood": score})
-    chosen = primary if len(primary) >= PRIMARY_POOL else primary + secondary
+        chip_scores = [_chip_score(blob, chip, note_hits, genre_ids) for chip in chips]
+        best = max(chip_scores, default=note_hits)
+        matched = sum(1 for score in chip_scores if score >= 2)
+        # School + Romance is the practical stand-in for this pair, so it sorts
+        # ahead of a pure romance or a pure slice-of-life title.
+        blend_bonus = 5 if blend and {ROMANCE_GENRE_ID, SCHOOL_GENRE_ID} <= set(genre_ids) else 0
+        rank = matched * 10 + best + blend_bonus
+        stamped = {**candidate, "_mood": rank}
+        if matched == len(chips) and matched:
+            full.append(stamped)
+        elif matched:
+            partial.append(stamped)
+        elif best >= 1:
+            loose.append(stamped)
+    if len(full) >= PRIMARY_POOL:
+        chosen = full
+    elif len(chips) >= 2 and (full or partial):
+        chosen = full + partial
+    else:
+        chosen = full + partial + loose
     chosen.sort(key=lambda candidate: (-int(candidate.get("_mood") or 0), str(candidate.get("id") or "")))
     return chosen

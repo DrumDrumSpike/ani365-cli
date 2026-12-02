@@ -2,8 +2,10 @@
 
 The API deliberately has no user-id parameter.  Every private operation starts
 with a Telegram WebApp signature or a short-lived, HttpOnly session established
-from one.  Anime365 credentials and signed media URLs remain backend-only except
-for the selected direct-playback URL returned to its authenticated owner.
+from one.  DEV_AUTH is the only bypass, and Config refuses it on a
+production-shaped process.  Anime365 credentials and signed media URLs remain
+backend-only except for the selected direct-playback URL returned to its
+authenticated owner.
 """
 import asyncio
 from datetime import datetime
@@ -41,6 +43,10 @@ from .recommendations.mood import MOOD_CHOICES, normalize_mood
 from .recommendations.catalog import ShikimoriCatalog
 from .recommendations.llm import ChatCompletionsClient
 from .recommendations.service import RecommendationRequestError
+from .dev.fixtures import (
+    FixtureAnime365, FixtureCatalog, FixtureLLM, FixtureShikimori,
+    load_recommendations_fixture, seed_dev_user,
+)
 
 
 LOG = logging.getLogger(__name__)
@@ -523,8 +529,19 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
     if store is None:
         from .store import Store
         store = Store(config.data_dir)
+    dev_bundle = load_recommendations_fixture() if config.dev_fixtures else None
+    if config.dev_auth:
+        LOG.warning(
+            "DEV_AUTH is enabled: Telegram initData is not checked and every request "
+            "runs as user %s. Do not expose this process.", config.owner_id)
+    if config.dev_fixtures:
+        LOG.warning(
+            "DEV_FIXTURES is enabled: Anime365 and Shikimori answers come from the "
+            "local recommendation fixture, not the network.")
+    if config.dev_llm == "mock":
+        LOG.warning("DEV_LLM=mock: recommendation models are not called.")
     if anime is None:
-        anime = Anime365(HTTPClient(), config.anime_url)
+        anime = FixtureAnime365(dev_bundle) if config.dev_fixtures else Anime365(HTTPClient(), config.anime_url)
     if hentai is None and config.hentai_url:
         hentai = Anime365(HTTPClient(), config.hentai_url)
     if mal is None:
@@ -592,10 +609,16 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
     app.state.downloads = DownloadManager(config, store, anime, hentai=hentai,
                                           source_for_series=source_client)
     app.state.proxy_transport = proxy_transport
-    app.state.shikimori = Shikimori(config.shikimori_client_id, config.shikimori_client_secret,
-                                    config.shikimori_redirect_uri)
-    app.state.recommendations = RecommendationService(
-        store, anime, ShikimoriCatalog(), {
+    if config.dev_fixtures:
+        app.state.shikimori = FixtureShikimori(dev_bundle)
+        seed_dev_user(store, config.owner_id, dev_bundle)
+    else:
+        app.state.shikimori = Shikimori(config.shikimori_client_id, config.shikimori_client_secret,
+                                        config.shikimori_redirect_uri)
+    if config.dev_llm == "mock":
+        recommendation_clients = {"openai": FixtureLLM("openai"), "xai": FixtureLLM("xai")}
+    else:
+        recommendation_clients = {
             "openai": ChatCompletionsClient(
                 source="openai", api_key=config.openai_api_key, model=config.openai_model,
                 url="https://api.openai.com/v1/chat/completions",
@@ -606,7 +629,10 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
                 url="https://api.x.ai/v1/chat/completions",
                 reasoning_effort=config.xai_reasoning_effort,
                 timeout=config.recommendation_llm_timeout),
-        }, daily_limit=config.recommendation_daily_limit,
+        }
+    app.state.recommendations = RecommendationService(
+        store, anime, FixtureCatalog(dev_bundle) if config.dev_fixtures else ShikimoriCatalog(),
+        recommendation_clients, daily_limit=config.recommendation_daily_limit,
         candidate_limit=config.recommendation_candidate_limit, anime_url=config.anime_url)
     app.state.recommendation_tasks = {}
     app.state.continuation_tasks = {}
@@ -625,6 +651,8 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
     async def authenticated_user(request: Request,
                                  init_data: str | None = Header(default=None,
                                                                   alias="X-Telegram-Init-Data")):
+        if config.dev_auth:
+            return config.owner_id
         user_id = None
         if init_data:
             try:
@@ -1078,6 +1106,7 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
         return {"id": pick["id"], "source": pick["source"], "created_at": pick["created_at"],
                 "pair_rating": pick["pair_rating"], "pair_skipped": pick["pair_skipped"],
                 "feedback_at": pick["feedback_at"], "mood_label": pick.get("mood_label") or "",
+                "notice": pick.get("notice") or "",
                 "items": [
                     {"shikimori_anime_id": item["shikimori_anime_id"], "mal_id": item["mal_id"],
                      "anime365_series_id": item["anime365_series_id"], "title": item["title"],
