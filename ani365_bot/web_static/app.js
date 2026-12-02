@@ -453,7 +453,10 @@
   function recommendationMoodKey(chips, note) {
     const chosen = (chips || []).filter(id => id && id !== 'any');
     const ids = chosen.length ? [...chosen].sort() : ['any'];
-    return ids.join(',') + '|' + cleanMoodNote(note).toLocaleLowerCase('ru').replace(/ё/g, 'е');
+    const raw = String(note || '');
+    const folded = cleanMoodNote(typeof raw.normalize === 'function' ? raw.normalize('NFKC') : raw)
+      .toLocaleLowerCase('ru').replace(/ё/g, 'е');
+    return ids.join(',') + '|' + folded;
   }
   let recommendationTimer;
   function openRecommendation(items, seriesId) {
@@ -473,7 +476,7 @@
         const verdict = pick.pair_skipped ? 'Пропущено' : pick.pair_rating ? `Оценка пары: ${pick.pair_rating}` : 'Без отзыва';
         const moodText = pick.mood_label && pick.mood_label !== 'Любое' ? ` · Настроение: ${esc(pick.mood_label)}` : '';
         const liked = (pick.items || []).filter(item => item.interested).map(item => item.title);
-        const body = pick.items && pick.items.length ? recommendationCards(pick.items) : '<p class="empty">В этой подборке не было тайтлов.</p>';
+        const body = pick.items && pick.items.length ? recommendationCards(pick.items) : `<p class="empty">${esc(pick.notice || 'В этой подборке не было тайтлов.')}</p>`;
         return `<section class="panel"><p class="meta">${esc(when)} · ${esc(verdict)}${moodText}${liked.length ? ` · Интересно: ${esc(liked.join(', '))}` : ''}</p>${body}</section>`;
       }).join('');
       root.innerHTML = `<section class="page-top"><p class="t-cap">${esc(source === 'xai' ? 'Grok' : 'ChatGPT')}</p><h1>История подборок</h1></section><div class="page">${blocks || '<p class="empty">Пока нет прошлых подборок.</p>'}</div><div class="page"><button class="btn btn--ghost back" type="button">Назад</button></div>`;
@@ -517,10 +520,13 @@
       let moodNote = cleanMoodNote(remembered.note);
       const rememberMood = () => { state.recommendationMood = {chips: [...selectedMoods], note: moodNote}; };
       const moodKey = () => recommendationMoodKey([...selectedMoods], moodNote);
-      const moodActive = () => Boolean(job && (job.state === 'queued' || job.state === 'running') && (job.mood_key || 'any|') === moodKey());
+      const jobForMood = () => Boolean(job && (job.mood_key || 'any|') === moodKey());
+      const running = Boolean(job && (job.state === 'queued' || job.state === 'running'));
+      const moodActive = () => running && jobForMood();
       const active = moodActive();
       const moodStatus = job && job.mood_label && job.mood_label !== 'Любое' ? ` Настроение: ${job.mood_label}.` : '';
-      const statusText = !job ? '' : job.state === 'queued' ? `Подбор в очереди.${moodStatus} Можно закрыть приложение — запрос не продублируется.` : job.state === 'running' ? `Подбираем аниме.${moodStatus} Прошлая подборка остаётся на экране.` : job.state === 'failed' ? job.error_message || 'Не удалось подобрать аниме.' : '';
+      const statusText = !job ? '' : active && job.state === 'queued' ? `Подбор в очереди.${moodStatus} Можно закрыть приложение — запрос не продублируется.` : active && job.state === 'running' ? `Подбираем аниме.${moodStatus} Прошлая подборка остаётся на экране.` : jobForMood() && job.state === 'failed' ? job.error_message || 'Не удалось подобрать аниме.' : running ? `Для другого настроения подбор ещё идёт${job.mood_label ? `: ${job.mood_label}` : ''}.` : '';
+      const statusClass = jobForMood() && job && job.state === 'failed' ? 'error' : 'meta';
       const remaining = Math.max(0, Number(current.daily_limit) - Number(current.daily_used));
       const continuations = data.continuations || [];
       const buttonLabel = active ? 'Обновить статус' : `Подобрать аниме · осталось ${remaining} из ${current.daily_limit}`;
@@ -529,12 +535,13 @@
       let body = '';
       if (!showResults) {
         const hint = !pick && !active ? '<p class="t-small" style="text-align:center;margin-top:10px">Нажмите «Подобрать аниме». Пришлём не больше двух тайтлов и коротко объясним, почему они могут вам зайти.</p>' : '';
-        body = `${continuationRail(continuations)}<div class="page" style="margin-top:18px"><div class="t-cap">Шаг 1 из 2</div><h1 class="t-h1" style="margin-top:8px;font-size:29px">Какое настроение?</h1><div class="mood-wrap" style="margin-top:16px">${moodOptions.map(item => `<button type="button" class="chip${selectedMoods.has(item.id) ? ' selected' : ''}" data-mood="${esc(item.id)}" aria-pressed="${selectedMoods.has(item.id) ? 'true' : 'false'}">${esc(item.label)}</button>`).join('')}</div><label class="field" style="margin-top:16px"><input id="mood-note" maxlength="80" value="${esc(moodNote)}" placeholder="или словами: «что-то уютное под дождь»"></label><button class="btn btn--block" id="recommend" type="button" style="margin-top:12px">${buttonLabel}</button>${hint}${sourceLine}<p class="${job && job.state === 'failed' ? 'error' : 'meta'}" id="recommendation-error">${esc(statusText)}</p><button class="text-link" id="recommendation-history" type="button" style="display:block;margin:8px auto">История</button></div>`;
+        const emptyNotice = pick && !(pick.items && pick.items.length) ? `<p class="empty">${esc(pick.notice || 'Сейчас нет тайтла, который хорошо подходит. Можно сменить настроение или попробовать другой источник.')}</p>` : '';
+        body = `${continuationRail(continuations)}<div class="page" style="margin-top:18px"><div class="t-cap">Шаг 1 из 2</div><h1 class="t-h1" style="margin-top:8px;font-size:29px">Какое настроение?</h1>${emptyNotice}<div class="mood-wrap" style="margin-top:16px">${moodOptions.map(item => `<button type="button" class="chip${selectedMoods.has(item.id) ? ' selected' : ''}" data-mood="${esc(item.id)}" aria-pressed="${selectedMoods.has(item.id) ? 'true' : 'false'}">${esc(item.label)}</button>`).join('')}</div><label class="field" style="margin-top:16px"><input id="mood-note" maxlength="80" value="${esc(moodNote)}" placeholder="или словами: «что-то уютное под дождь»"></label><button class="btn btn--block" id="recommend" type="button" style="margin-top:12px">${buttonLabel}</button>${hint}${sourceLine}<p class="${statusClass}" id="recommendation-error">${esc(statusText)}</p><button class="text-link" id="recommendation-history" type="button" style="display:block;margin:8px auto">История</button></div>`;
       } else {
         const saved = pick.pair_skipped ? 'Пара пропущена.' : pick.pair_rating ? `Ваша оценка пары: ${pick.pair_rating}.` : '';
         const moodLabel = [...selectedMoods].filter(id => id !== 'any').map(id => (moodOptions.find(item => item.id === id) || {}).label).filter(Boolean).join(' · ');
         const score = pick.pair_rating || 8;
-        body = `<div class="page" style="padding-top:12px;display:flex;justify-content:space-between;align-items:center"><button class="chip" type="button" id="back-mood" style="height:34px">‹ Настроение</button><span class="t-small">${esc(pick.mood_label && pick.mood_label !== 'Любое' ? pick.mood_label : moodLabel)}</span></div><div class="page" style="margin-top:12px"><div class="t-cap">Шаг 2 из 2</div><h1 class="t-h1" style="margin-top:6px;font-size:27px">Пара на вечер</h1></div><div class="page stack" style="margin-top:12px">${recommendationCards(pick.items)}<section class="score-card"><div class="row" style="justify-content:space-between"><div class="t-h3">Как вам пара?</div><div class="t-h2" id="pair-score-value" style="color:var(--accent)">${score}</div></div><input class="range" id="pair-score" type="range" min="1" max="10" value="${score}" style="--fill:${(score - 1) / 9 * 100}%"><div class="row t-small" style="justify-content:space-between"><span>1</span><span>10</span></div><div style="display:flex;gap:8px;margin-top:12px"><button class="btn btn--sm" id="save-feedback" type="button" style="flex:1">Сохранить</button><button class="btn btn--sm btn--ghost" id="skip-pair" type="button">Пропустить</button></div><p class="meta" id="feedback-state">${esc(saved)}</p></section><button class="btn btn--ghost btn--block" id="recommend" type="button">${buttonLabel}</button><p class="${job && job.state === 'failed' ? 'error' : 'meta'}" id="recommendation-error">${esc(statusText)}</p>${sourceLine}<button class="text-link" id="recommendation-history" type="button" style="display:block;margin:8px auto">История</button></div>`;
+        body = `<div class="page" style="padding-top:12px;display:flex;justify-content:space-between;align-items:center"><button class="chip" type="button" id="back-mood" style="height:34px">‹ Настроение</button><span class="t-small">${esc(pick.mood_label && pick.mood_label !== 'Любое' ? pick.mood_label : moodLabel)}</span></div><div class="page" style="margin-top:12px"><div class="t-cap">Шаг 2 из 2</div><h1 class="t-h1" style="margin-top:6px;font-size:27px">Пара на вечер</h1></div><div class="page stack" style="margin-top:12px">${recommendationCards(pick.items)}<section class="score-card"><div class="row" style="justify-content:space-between"><div class="t-h3">Как вам пара?</div><div class="t-h2" id="pair-score-value" style="color:var(--accent)">${score}</div></div><input class="range" id="pair-score" type="range" min="1" max="10" value="${score}" style="--fill:${(score - 1) / 9 * 100}%"><div class="row t-small" style="justify-content:space-between"><span>1</span><span>10</span></div><div style="display:flex;gap:8px;margin-top:12px"><button class="btn btn--sm" id="save-feedback" type="button" style="flex:1">Сохранить</button><button class="btn btn--sm btn--ghost" id="skip-pair" type="button">Пропустить</button></div><p class="meta" id="feedback-state">${esc(saved)}</p></section><button class="btn btn--ghost btn--block" id="recommend" type="button">${buttonLabel}</button><p class="${statusClass}" id="recommendation-error">${esc(statusText)}</p>${sourceLine}<button class="text-link" id="recommendation-history" type="button" style="display:block;margin:8px auto">История</button></div>`;
       }
       if (!current.configured) body += '<p class="page meta">Ключ этого источника не настроен на сервере.</p>';
       root.innerHTML = body;
@@ -606,7 +613,7 @@
         save.onclick = async () => { try { await send(false); } catch (error) { fail(error); } };
         root.querySelector('#skip-pair').onclick = async () => { try { await send(true); } catch (error) { fail(error); } };
       }
-      if (active || data.continuations_refreshing) recommendationTimer = setTimeout(() => { if (state.view === 'recommendations') recommendations(source); }, 3000);
+      if (running || data.continuations_refreshing) recommendationTimer = setTimeout(() => { if (state.view === 'recommendations') recommendations(source); }, 3000);
     } catch (error) { if (state.view === 'recommendations') fail(error); }
   }
   let seasonalTimer;
