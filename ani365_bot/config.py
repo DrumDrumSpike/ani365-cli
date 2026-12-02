@@ -39,6 +39,10 @@ class Config:
     recommendation_daily_limit: int = 5
     recommendation_candidate_limit: int = 36
     recommendation_llm_timeout: int = 180
+    # Local-only switches. from_env refuses them when the process looks deployed.
+    dev_auth: bool = False
+    dev_fixtures: bool = False
+    dev_llm: str = ""
 
     @classmethod
     def from_env(cls):
@@ -151,6 +155,17 @@ class Config:
             raise ConfigError("SHIKIMORI_IMPORT_INTERVAL must be a positive number of seconds") from None
         if shikimori_import_interval < 15 * 60:
             raise ConfigError("SHIKIMORI_IMPORT_INTERVAL must be at least 900 seconds")
+        dev_auth = _bool_env("DEV_AUTH")
+        dev_fixtures = _bool_env("DEV_FIXTURES")
+        dev_llm_raw = os.environ.get("DEV_LLM", "").strip().lower()
+        if dev_llm_raw not in ("", "mock"):
+            raise ConfigError("DEV_LLM must be empty or mock")
+        cookie_is_secure = cookie_secure in ("1", "true", "yes")
+        if (dev_auth or dev_fixtures or dev_llm_raw == "mock") and (cookie_is_secure or mini_app_url):
+            raise ConfigError(
+                "DEV_AUTH, DEV_FIXTURES and DEV_LLM=mock are refused while WEB_COOKIE_SECURE "
+                "is true or MINI_APP_URL is set. Turn the secure cookie off and leave "
+                "MINI_APP_URL empty before using development mode.")
         return cls(token.strip(), int(owner), Path(os.environ.get("DATA_DIR", "data")), url,
                    telegram_url, Path(os.environ.get("MEDIA_DIR", "/jobs")), watch_check_interval,
                    mini_app_url, cookie_secure in ("1", "true", "yes"), completion_threshold,
@@ -158,7 +173,19 @@ class Config:
                    shikimori_import_interval, anime_token, hentai_url, hentai_token, mal_client_id,
                    openai_api_key, openai_model, openai_reasoning_effort, xai_api_key, xai_model,
                    xai_reasoning_effort, recommendation_daily_limit, recommendation_candidate_limit,
-                   recommendation_llm_timeout)
+                   recommendation_llm_timeout, dev_auth, dev_fixtures, dev_llm_raw)
+
+
+def _bool_env(name):
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return False
+    value = raw.strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ConfigError(f"{name} must be 1 or 0")
 
 
 def _optional_secret(name):

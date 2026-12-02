@@ -387,3 +387,62 @@ test('recommendations view renders every owner-visible state without a TDZ error
   assert.equal(historyToggle.textContent, 'Свернуть');
   assert.doesNotMatch(root.innerHTML, /before initialization/);
 });
+
+test('an empty pick shows its notice and a different mood does not borrow the error', async () => {
+  const payloads = {
+    current: recommendationBody({
+      job: {id: 4, state: 'ready', mood_key: 'romance,slice|', mood_label: 'Романтика, Повседневность'},
+      pick: {
+        id: 9, created_at: 1, pair_rating: null, pair_skipped: false,
+        mood_label: 'Романтика, Повседневность',
+        notice: 'Grok не выбрал ни одного тайтла среди 12 кандидатов под «Романтика, Повседневность».',
+        items: [],
+      },
+    }),
+    history: {items: [{
+      id: 9, source: 'openai', created_at: 1_700_000_000, pair_rating: null, pair_skipped: false,
+      mood_label: 'Романтика, Повседневность',
+      notice: 'Grok не выбрал ни одного тайтла среди 12 кандидатов.',
+      items: [],
+    }]},
+  };
+  const {root} = boot(payloads);
+  await flush();
+  await openRecommendations(root);
+  assert.match(root.innerHTML, /не выбрал ни одного тайтла среди 12/);
+  assert.doesNotMatch(root.innerHTML, /Сейчас нет тайтла/);
+
+  payloads.current = recommendationBody({
+    job: {id: 5, state: 'failed', mood_key: 'isekai|', mood_label: 'Исекай', error_message: 'Чужое настроение сломалось'},
+    pick: {id: 8, created_at: 1, pair_rating: null, pair_skipped: false, items: [
+      {shikimori_anime_id: '11', anime365_series_id: 56, title: 'Готовая пара', year: 2020, kind: 'tv', reason: 'Остаётся.', interested: false},
+    ]},
+  });
+  await openRecommendations(root);
+  assert.doesNotMatch(root.innerHTML, /Чужое настроение/);
+  assert.match(root.innerHTML, /Готовая пара/);
+
+  payloads.current = recommendationBody({
+    job: {id: 6, state: 'running', mood_key: 'isekai|', mood_label: 'Исекай'},
+    pick: null,
+  });
+  await openRecommendations(root);
+  assert.match(root.innerHTML, /Для другого настроения/);
+  assert.match(root.innerHTML, /Исекай/);
+  assert.match(root.innerHTML, /Подобрать аниме/);
+  assert.doesNotMatch(root.innerHTML, /Обновить статус/);
+
+  payloads.current = recommendationBody({
+    job: {id: 4, state: 'ready', mood_key: 'romance,slice|', mood_label: 'Романтика, Повседневность'},
+    pick: {
+      id: 9, created_at: 1, pair_rating: null, pair_skipped: false,
+      notice: 'Grok не выбрал ни одного тайтла среди 12 кандидатов под «Романтика, Повседневность».',
+      items: [],
+    },
+  });
+  await openRecommendations(root);
+  root.querySelector('#recommendation-history').click();
+  await flush();
+  assert.match(root.innerHTML, /не выбрал ни одного тайтла среди 12/);
+  assert.doesNotMatch(root.innerHTML, /В этой подборке не было тайтлов/);
+});

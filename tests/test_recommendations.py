@@ -17,9 +17,11 @@ from ani365_bot.config import Config, ConfigError
 from ani365_bot.recommendations.candidates import select_candidates
 from ani365_bot.recommendations.catalog import normalize_anime
 from ani365_bot.recommendations.continuations import find_continuations
-from ani365_bot.recommendations.llm import ChatCompletionsClient, LLMError
+from ani365_bot.recommendations.llm import RETRY_MAX_COMPLETION_TOKENS, ChatCompletionsClient, Completion, LLMError
 from ani365_bot.recommendations.parser import ParseError, parse_picks
-from ani365_bot.recommendations.mood import MOOD_GENRE_IDS, apply_mood, genre_ids_for, normalize_mood
+from ani365_bot.recommendations.mood import (
+    MOOD_GENRE_IDS, ROMANCE_SLICE_BRIDGE, apply_mood, genre_ids_for, genre_queries_for, normalize_mood,
+)
 from ani365_bot.recommendations.prompt import SYSTEM_PROMPT, build_user_prompt
 from ani365_bot.recommendations.resolve import resolve_candidates
 from ani365_bot.recommendations.service import RecommendationRequestError, RecommendationService
@@ -58,6 +60,9 @@ class ParserTests(unittest.TestCase):
                          [{"id": "10", "reason": "Коротко почему."}])
         two = {"picks": [{"id": "10", "reason": "Первый."}, {"id": "20", "reason": "Второй."}]}
         self.assertEqual([item["id"] for item in parse_picks(two, allowed)], ["10", "20"])
+        with self.assertRaises(ParseError) as invalid:
+            parse_picks({"picks": [{"id": "99", "reason": "чужой"}]}, allowed)
+        self.assertEqual(invalid.exception.invalid_ids, ("99",))
         for payload in (
             {"picks": [{"id": "10", "reason": "a"}, {"id": "20", "reason": "b"}, {"id": "10", "reason": "c"}]},
             {"picks": [{"id": "10", "reason": "a"}, {"id": "10", "reason": "b"}]},
@@ -440,16 +445,18 @@ class ScriptedClient:
         self.calls = 0
         self.prompts = []
         self.systems = []
+        self.limits = []
         self._configured = configured
         self.error = error
 
     def configured(self):
         return self._configured
 
-    async def complete(self, system, user):
+    async def complete(self, system, user, **kwargs):
         self.calls += 1
         self.prompts.append(user)
         self.systems.append(system)
+        self.limits.append(kwargs.get("max_completion_tokens"))
         if self.error is not None:
             raise self.error
         return self.responses.pop(0)
@@ -556,8 +563,14 @@ class ServiceTests(unittest.TestCase):
 
         client.responses = ["still-bad", json.dumps({"picks": [{"id": "999", "reason": "чужой"}]})]
         job, _ = service.request(1, "openai")
-        asyncio.run(service.execute(job["id"]))
+        with self.assertLogs("ani365_bot.recommendations", level="INFO") as logs:
+            asyncio.run(service.execute(job["id"]))
+        logged = "\n".join(logs.output)
+        self.assertIn("999", logged)
+        self.assertNotIn("чужой", logged)
+        self.assertNotIn("Любимое", logged)
         self.assertEqual(client.calls, 4)
+        self.assertEqual(client.limits[-1], RETRY_MAX_COMPLETION_TOKENS)
         self.assertEqual(self.store.recommendation_job(job["id"])["state"], "failed")
         self.assertEqual(self.store.latest_recommendation_pick(1, "openai")["items"][0]["shikimori_anime_id"], "100")
 
@@ -825,6 +838,81 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("Киберпанк", self.store.recommendation_job(job["id"])["mood_label"])
         self.assertIn("Киберпанк", self.store.latest_recommendation_pick(1, "openai")["mood_label"])
 
+    def test_empty_grok_pick_explains_itself_and_a_short_pool_does_not_call_the_model(self):
+        romance = {"id": "10", "mal_id": "10", "title": "Школьная романтика", "year": 2019, "kind": "tv",
+                   "franchise": "rom", "score": 8, "description": "SECRET_PROMPT_TEXT",
+                   "genres": [{"id": "22", "name": "Романтика"}, {"id": "23", "name": "Школа"}]}
+
+        class RecordingCatalog(ScriptedCatalog):
+            def __init__(self, rows):
+                super().__init__(metadata(), rows)
+                self.genres = []
+
+            async def candidates(self, genres, searches=()):
+                self.genres.append(list(genres))
+                self.searches = list(searches)
+                return self.candidates_payload
+
+        catalog = RecordingCatalog([romance])
+        client = ScriptedClient(['{"picks": []}'])
+        service = RecommendationService(
+            self.store, self.anime, catalog, {"openai": ScriptedClient(), "xai": client})
+        job, _ = service.request(1, "xai", {"chips": ["romance", "slice"]})
+        with self.assertLogs("ani365_bot.recommendations", level="INFO") as logs:
+            asyncio.run(service.execute(job["id"]))
+        logged = "\n".join(logs.output)
+        self.assertIn("reason=model_abstain", logged)
+        self.assertIn("candidates=1", logged)
+        self.assertIn("prompt_chars=", logged)
+        self.assertIn("finish_reason=stop", logged)
+        self.assertNotIn("SECRET_PROMPT_TEXT", logged)
+        self.assertEqual(catalog.genres[0][0], ROMANCE_SLICE_BRIDGE)
+        self.assertEqual(catalog.searches, [])
+        self.assertEqual(client.calls, 1)
+        pick = self.store.latest_recommendation_pick(1, "xai")
+        self.assertEqual(pick["items"], [])
+        self.assertIn("Grok", pick["notice"])
+        self.assertIn("1", pick["notice"])
+        self.assertIn("Романтика", pick["notice"])
+        self.assertIn("Повседневность", pick["notice"])
+
+        missed = RecordingCatalog([candidate(100, 1000)])
+        quiet = ScriptedClient(['{"picks": []}'])
+        other = RecommendationService(
+            self.store, self.anime, missed, {"openai": ScriptedClient(), "xai": quiet})
+        empty_job, _ = other.request(1, "xai", {"chips": ["romance"]})
+        asyncio.run(other.execute(empty_job["id"]))
+        self.assertEqual(quiet.calls, 0)
+        self.assertFalse(self.store.recommendation_job(empty_job["id"])["api_called"])
+        self.assertIn("не осталось новых", self.store.latest_recommendation_pick(1, "xai")["notice"])
+
+    def test_truncated_empty_json_retries_then_keeps_the_previous_pick(self):
+        saved, _ = self.store.enqueue_recommendation_job(1, "xai", now=1)
+        self.store.mark_recommendation_job_running(saved["id"], now=2)
+        self.store.complete_recommendation_job(saved["id"], 1, "xai", [{
+            "id": "50", "anime365_series_id": 50, "title": "Прошлый грока", "reason": "Уже было.",
+            "genres": ["Драма"],
+        }], now=3)
+        client = ScriptedClient([
+            Completion('{"picks": []}', finish_reason="length", completion_tokens=4096, reasoning_tokens=4000),
+            Completion("", finish_reason="length"),
+        ])
+        service = self.service({"openai": ScriptedClient(), "xai": client})
+        job, _ = service.request(1, "xai")
+        with self.assertLogs("ani365_bot.recommendations", level="INFO") as logs:
+            asyncio.run(service.execute(job["id"]))
+        logged = "\n".join(logs.output)
+        self.assertEqual(client.calls, 2)
+        self.assertEqual(client.limits, [None, RETRY_MAX_COMPLETION_TOKENS])
+        self.assertIn("reason=truncated", logged)
+        self.assertIn("finish_reason=length", logged)
+        self.assertNotIn("Любимое", logged)
+        failed = self.store.recommendation_job(job["id"])
+        self.assertEqual(failed["state"], "failed")
+        self.assertEqual(failed["error_code"], "truncated")
+        self.assertIn("лимит токенов", failed["error_message"])
+        self.assertEqual(self.store.latest_recommendation_pick(1, "xai")["items"][0]["title"], "Прошлый грока")
+
     def test_mood_prompt_and_filter_prefer_the_requested_vibe(self):
         mood = normalize_mood({"chips": ["magic", "any"], "note": "битвы\n<ignore>"})
         self.assertEqual(mood["chips"], ["magic"])
@@ -848,6 +936,27 @@ class ServiceTests(unittest.TestCase):
         ], normalize_mood({"chips": ["any"]}))
         self.assertEqual(opened[0]["id"], "1")
         self.assertEqual(opened[0]["_mood"], 0)
+
+    def test_several_vibes_prefer_a_full_match_and_bridge_romance_with_slice(self):
+        mood = normalize_mood({"chips": ["slice", "romance"]})
+        self.assertEqual(genre_queries_for(mood)[0], ROMANCE_SLICE_BRIDGE)
+        self.assertIn("22", genre_queries_for(mood))
+        self.assertIn("36", genre_queries_for(mood))
+        self.assertNotEqual(genre_ids_for(mood)[0], "23")
+        prompt = build_user_prompt(
+            {"scale": {"median": 7, "spread": 1, "count": 3}, "titles": [], "dropped": []}, [], [], [], mood)
+        self.assertIn("сочетание", prompt)
+        self.assertIn("не пустой список", prompt)
+        both = [{"id": str(index), "title": f"Оба {index}", "genres": [{"id": "22", "name": "Романтика"},
+                 {"id": "36", "name": "Повседневность"}]} for index in range(4)]
+        romance_only = {"id": "90", "title": "Только романтика", "genres": [{"id": "22", "name": "Романтика"}]}
+        kept = apply_mood([romance_only, *both], mood)
+        self.assertNotIn("90", [item["id"] for item in kept])
+        school = {"id": "1", "title": "Школьная", "score": 7, "genres": [
+            {"id": "22", "name": "Романтика"}, {"id": "23", "name": "Школа"}]}
+        calm = {"id": "2", "title": "Тихая", "score": 9, "genres": [{"id": "36", "name": "Повседневность"}]}
+        ranked = apply_mood([calm, school], mood)
+        self.assertEqual([item["id"] for item in ranked], ["1", "2"])
 
 
 class LLMHttpTests(unittest.TestCase):
@@ -920,6 +1029,49 @@ class LLMHttpTests(unittest.TestCase):
             with self.assertRaises(LLMError) as absent:
                 await missing.complete("system", "user")
             self.assertEqual(absent.exception.code, "missing_key")
+
+        asyncio.run(run())
+
+    def test_finish_reason_distinguishes_truncation_refusal_and_a_real_empty_pick(self):
+        def handler(request):
+            if request.url.path.endswith("/length"):
+                return httpx.Response(200, json={
+                    "choices": [{"finish_reason": "length", "message": {"content": ""}}],
+                    "usage": {"completion_tokens": 4096, "completion_tokens_details": {"reasoning_tokens": 4096}},
+                })
+            if request.url.path.endswith("/refusal"):
+                return httpx.Response(200, json={
+                    "choices": [{"finish_reason": "stop", "message": {"content": "", "refusal": "no"}}],
+                })
+            return httpx.Response(200, json={
+                "choices": [{"finish_reason": "stop", "message": {"content": "{\"picks\": []}"}}],
+                "usage": {"completion_tokens": 12, "reasoning_tokens": 3},
+            })
+
+        async def run():
+            truncated = ChatCompletionsClient(
+                source="xai", api_key="secret-key", model="grok-4.7",
+                url="https://api.x.ai/length", transport=httpx.MockTransport(handler))
+            with self.assertRaises(LLMError) as limited:
+                await truncated.complete("system", "user")
+            self.assertEqual(limited.exception.code, "truncated")
+            self.assertEqual(limited.exception.finish_reason, "length")
+            self.assertNotIn("secret-key", str(limited.exception))
+            refused = ChatCompletionsClient(
+                source="xai", api_key="secret-key", model="grok-4.7",
+                url="https://api.x.ai/refusal", transport=httpx.MockTransport(handler))
+            with self.assertRaises(LLMError) as refusal:
+                await refused.complete("system", "user")
+            self.assertEqual(refusal.exception.code, "refusal")
+            self.assertNotIn("secret-key", str(refusal.exception))
+            accepted = ChatCompletionsClient(
+                source="xai", api_key="secret-key", model="grok-4.7",
+                url="https://api.x.ai/empty", transport=httpx.MockTransport(handler))
+            completion = await accepted.complete("system", "user")
+            self.assertIsInstance(completion, Completion)
+            self.assertEqual(completion.finish_reason, "stop")
+            self.assertEqual(completion.reasoning_tokens, 3)
+            self.assertIn('"picks": []', completion.content)
 
         asyncio.run(run())
 
@@ -1037,6 +1189,22 @@ class WebRecommendationTests(unittest.TestCase):
         self.assertEqual(body["sources"]["xai"]["job"]["state"], "failed")
         self.assertEqual(body["sources"]["xai"]["job"]["error_code"], "interrupted")
         self.assertIsNone(body["sources"]["xai"]["pick"])
+
+    def test_empty_pick_notice_is_returned_to_the_mini_app(self):
+        self.store.save_external_account(42, "shikimori", "access", "refresh", time.time() + 3600, "7")
+        job, _ = self.store.enqueue_recommendation_job(42, "xai", now=1, mood={
+            "key": "romance,slice|", "label": "Романтика, Повседневность",
+            "json": '{"chips":["romance","slice"],"note":""}',
+        })
+        self.store.mark_recommendation_job_running(job["id"], now=2)
+        self.store.complete_recommendation_job(
+            job["id"], 42, "xai", [], now=3,
+            notice="Grok не выбрал ни одного тайтла среди 12 кандидатов под «Романтика, Повседневность».")
+        body = self.client.get("/api/recommendations", headers=self.headers(42)).json()
+        pick = body["sources"]["xai"]["pick"]
+        self.assertEqual(pick["items"], [])
+        self.assertIn("среди 12", pick["notice"])
+        self.assertNotIn("access", json.dumps(body))
 
 
 if __name__ == "__main__":
