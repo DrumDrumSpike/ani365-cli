@@ -283,11 +283,9 @@ async function flush() {
 }
 
 async function openRecommendations(root) {
-  const nav = root.querySelector('[data-nav="more"]');
+  const nav = root.querySelector('[data-nav="recommendations"]');
   if (!nav) throw new Error('missing nav\n' + root.innerHTML.slice(0, 2000));
   nav.click();
-  await flush();
-  root.querySelector('[data-nav="recommendations"]').click();
   await flush();
 }
 

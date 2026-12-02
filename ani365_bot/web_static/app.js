@@ -3,7 +3,7 @@
   const root = document.getElementById('app');
   const initData = telegram ? telegram.initData : '';
   if (telegram) { telegram.ready(); telegram.expand(); }
-  const state = { library: [], selected: null, episode: null, translation: null, quality: null, player: null, view: 'home', hls: null, hlsLoad: null, batchDownload: null, resumePosition: 0, resumeEpisodeId: null };
+  const state = { library: [], selected: null, episode: null, translation: null, quality: null, player: null, view: 'home', hls: null, hlsLoad: null, batchDownload: null, resumePosition: 0, resumeEpisodeId: null, catalogSort: 'new' };
   const esc = value => String(value ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   async function api(path, options = {}) {
     const headers = { ...(options.headers || {}) };
@@ -13,10 +13,33 @@
     if (!response.ok) { const body = await response.json().catch(() => ({})); const detail = typeof body.detail === 'string' ? body.detail : Array.isArray(body.detail) ? body.detail.map(item => item?.msg || 'Некорректные данные.').join(' ') : 'Не удалось выполнить запрос.'; throw new Error(detail); }
     return response.status === 204 ? null : response.json();
   }
-  const fail = error => { root.innerHTML = `<p class="error">${esc(error.message || error)}</p>`; };
+  const fail = error => {
+    const message = esc(error && error.message || error);
+    root.innerHTML = `<div class="empty"><div class="error-card"><h2 class="t-h3">Не удалось загрузить Anime365</h2><p class="t-small">${message}</p><p class="t-small">Сервис не ответил. Это не ваша ошибка.</p><button class="btn btn--sm btn--ghost" id="retry">Повторить</button></div></div>`;
+    const retry = root.querySelector('#retry');
+    if (retry) retry.onclick = () => { const again = {home, search, library, recommendations, downloads, settings, seasonal}[state.view] || home; again(); };
+  };
+  function clock(seconds) {
+    const s = Math.max(0, Math.floor(Number(seconds) || 0));
+    return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+  }
+  function pref(key, fallback) {
+    try { const value = localStorage.getItem('ani365:pref:' + key); return value == null ? fallback : value; }
+    catch (_) { return fallback; }
+  }
+  function setPref(key, value) {
+    try { localStorage.setItem('ani365:pref:' + key, value); } catch (_) {}
+  }
+  function shortNumber(value) {
+    const text = String(value ?? '');
+    const match = text.match(/(\d+(?:[.,]\d+)?)/);
+    return match ? match[1] : (text || '?');
+  }
   const navItems = [
-    ['home', '⌂', 'Главная'], ['search', '⌕', 'Каталог'], ['library', '▦', 'Моё'],
-    ['downloads', '⇩', 'Загрузки'], ['more', '⋯', 'Ещё'],
+    ['home', 'home', 'Сегодня'],
+    ['search', 'search', 'Каталог'],
+    ['recommendations', 'spark', 'Подбор'],
+    ['library', 'lib', 'Моё'],
   ];
   const moreSections = ['more', 'seasonal', 'recommendations', 'hentai', 'settings'];
   const nativeAvailable = version => Boolean(initData && telegram?.isVersionAtLeast?.(version));
@@ -32,11 +55,11 @@
   }
   function more() {
     state.view = 'more';
-    const sections = [['seasonal', 'Новинки'], ['recommendations', 'Советы']];
+    const sections = [['seasonal', 'Новинки'], ['settings', 'Настройки']];
     if (state.adultCatalog) sections.push(['hentai', 'Каталог 18+']);
-    sections.push(['settings', 'Настройки']);
-    root.innerHTML = `<section class="page-heading"><h1>Ещё</h1></section><div class="more-menu">${sections.map(([id, label]) => `<button data-nav="${id}">${label}<span aria-hidden="true">›</span></button>`).join('')}</div><button class="action secondary back">Назад</button>`;
-    root.querySelector('.back').onclick = home;
+    root.innerHTML = `<section class="page-top"><h1>Ещё</h1></section><div class="group" style="margin:16px 20px">${sections.map(([id, label]) => `<button class="row" data-nav="${id}"><span class="grow">${label}</span><span class="muted">›</span></button>`).join('')}</div><button class="btn btn--ghost back" style="margin:8px 20px">Назад</button>`;
+    const backBtn = root.querySelector('.back');
+    if (backBtn) backBtn.onclick = home;
   }
   function applyTelegramTheme() {
     document.documentElement.classList.toggle('telegram-theme', Boolean(initData && telegram?.themeParams?.bg_color));
@@ -88,85 +111,102 @@
     }
   }
   root.addEventListener('click', event => {
-    if (event.isTrusted && nativeAvailable('6.1') && event.target.closest('button:not(:disabled)')) {
+    if (event.isTrusted && nativeAvailable('6.1') && pref('haptic', 'on') !== 'off' && event.target.closest('button:not(:disabled)')) {
       telegram.HapticFeedback?.impactOccurred('light');
     }
   }, true);
   function updateAppFullscreen() {
     const active = Boolean(telegram?.isFullscreen || document.fullscreenElement);
     document.body.classList.toggle('app-fullscreen', active);
-    const button = root.querySelector('#app-fullscreen');
-    if (button) {
-      button.textContent = active ? 'Обычный режим' : 'Во весь экран';
-      button.setAttribute('aria-label', button.textContent);
-    }
+    root.querySelectorAll('[data-fullscreen] .toggle').forEach(node => node.setAttribute('aria-checked', active ? 'true' : 'false'));
   }
   document.addEventListener('fullscreenchange', updateAppFullscreen);
   telegram?.onEvent?.('fullscreenChanged', updateAppFullscreen);
-  function addChrome() {
-    if (state.view === 'player' || root.querySelector('.app-topbar')) return;
-    root.insertAdjacentHTML('afterbegin', `<header class="app-topbar"><button class="brand" data-nav="home" aria-label="На главную"><span class="brand-mark">▶</span><span>ani<b>365</b></span></button><div class="top-actions"><button class="top-fullscreen" id="app-fullscreen">Во весь экран</button><button class="top-settings" data-nav="settings" aria-label="Настройки">⚙</button></div></header>`);
-    const fullscreenButton = root.querySelector('#app-fullscreen');
-    fullscreenButton.onclick = async () => {
-      try {
-        if (telegram?.isFullscreen) telegram.exitFullscreen?.();
-        else if (document.fullscreenElement) await document.exitFullscreen();
-        else if (telegram?.requestFullscreen) telegram.requestFullscreen();
-        else if (document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen();
-        else fullscreenButton.title = 'Полный экран недоступен в этом окне';
-      } catch (_) { fullscreenButton.title = 'Полный экран недоступен в этом окне'; }
-      updateAppFullscreen();
-    };
+  async function toggleAppFullscreen(button) {
+    try {
+      if (telegram?.isFullscreen) telegram.exitFullscreen?.();
+      else if (document.fullscreenElement) await document.exitFullscreen();
+      else if (telegram?.requestFullscreen) telegram.requestFullscreen();
+      else if (document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen();
+      else if (button) button.title = 'Полный экран недоступен в этом окне';
+    } catch (_) { if (button) button.title = 'Полный экран недоступен в этом окне'; }
     updateAppFullscreen();
-    root.insertAdjacentHTML('beforeend', `<nav class="bottom-nav" aria-label="Основная навигация">${navItems.map(([id, icon, label]) => `<button class="${(moreSections.includes(state.view) ? 'more' : state.view) === id ? 'active' : ''}" data-nav="${id}"><span aria-hidden="true">${icon}</span>${label}</button>`).join('')}</nav>`);
-    root.querySelectorAll('[data-nav]').forEach(button => {
+  }
+  function tabbarHtml() {
+    const current = moreSections.includes(state.view) ? 'more' : state.view;
+    return `<nav class="tabbar" aria-label="Основная навигация">${navItems.map(([id, name, label]) => `<button type="button" data-nav="${id}" ${current === id ? 'aria-current="page"' : ''} aria-label="${label}">${icon(name, 22)}<span>${label}</span></button>`).join('')}</nav>`;
+  }
+  function bindNav(scope) {
+    scope.querySelectorAll('[data-nav]').forEach(button => {
+      if (button.dataset.bound === '1') return;
+      button.dataset.bound = '1';
       const target = button.dataset.nav;
       button.onclick = () => ({ home, seasonal, recommendations, search, hentai, library, downloads, more, settings }[target] || home)();
     });
   }
-  const chromeObserver = new MutationObserver(() => {
-    if (state.player && !root.contains(state.player.video)) {
+  function addChrome() {
+    if (state.player && root.contains && !root.contains(state.player.video)) {
       state.player.cleanup();
       state.player = null;
     }
-    addChrome();
+    const tabbed = ['home', 'search', 'recommendations', 'library'].includes(state.view);
+    document.body.classList.toggle('has-tabs', tabbed);
+    if (state.view !== 'player' && tabbed && !root.querySelector('.tabbar')) {
+      root.insertAdjacentHTML('beforeend', tabbarHtml());
+    }
+    bindNav(root);
     syncNavigationButtons();
-  });
+  }
+  const chromeObserver = new MutationObserver(() => { addChrome(); });
   chromeObserver.observe(root, { childList: true });
   function back() { home(); }
   function useBack() { syncNavigationButtons(); }
-  root.addEventListener('click', async event => {
-    if (event.target.id !== 'save-shiki-status' || !state.selected) return;
-    try {
-      await api(`/api/library/${state.selected.item.series_id}/shikimori-status`, {
-        method: 'PATCH', body: JSON.stringify({status: root.querySelector('#shiki-status').value}),
-      });
-      details(state.selected.item.series_id);
-    } catch (error) { fail(error); }
-  });
+  const shikimoriStatus = status => ({planned:'Запланировано',watching:'Смотрю',rewatching:'Пересматриваю',completed:'Просмотрено',on_hold:'Отложено',dropped:'Брошено'}[status] || status);
+  const NOTE_LABEL = {any:'любые', subtitles:'субтитры', voice:'озвучка'};
   async function home() {
     try {
       state.view = 'home';
+      root.innerHTML = skeletonHome();
       const data = await api('/api/library');
       if (state.view !== 'home') return;
-      state.library = data.items;
+      state.library = data.items || [];
       const resume = data.continue?.[0];
-      const resumeText = resume?.playback ? `${Math.floor(resume.playback.position_seconds / 60)}:${String(Math.floor(resume.playback.position_seconds % 60)).padStart(2, '0')}` : '';
-      root.innerHTML = `<div class="home-page"><div id="home-refresh-indicator" class="home-refresh-indicator" hidden>Потяните вниз для обновления</div>${resume ? `<section class="continue-hero"><img src="/assets/anime-night.webp" alt="" aria-hidden="true"><div class="hero-copy"><p class="eyebrow">Продолжить просмотр</p><h1>${esc(resume.title)}</h1><button class="action hero-action" id="continue-watching">▶ Продолжить${resumeText ? ` с ${esc(resumeText)}` : ''}</button><button class="text-link hero-all" id="continue-all">Все серии</button></div></section>` : `<section class="welcome-hero"><p class="eyebrow">Anime365</p><h1>Ваше аниме<br>в одном месте</h1><p>Найдите тайтл, добавьте его в библиотеку и продолжайте просмотр с того же места.</p><button class="action" id="search">Найти аниме</button></section>`}${data.new_episodes?.length ? `<section class="new-episodes"><span>✦</span><div><h2>Новые серии</h2><div class="new-episode-list">${data.new_episodes.slice(0, 3).map(item => `<button class="new-episode-item" data-new-series="${esc(item.series_id)}" data-new-episode="${esc(item.last_available_episode_id || '')}"><strong>${esc(item.title)}</strong><span>Вышла: ${esc(item.last_available_episode_number || '?')} ›</span></button>`).join('')}</div><button class="text-link" id="library-updates">Посмотреть обновления в библиотеке ›</button></div></section>` : '<section class="new-episodes"><div><h2>Новые серии</h2><p>Пока нет известных обновлений для начатых тайтлов.</p></div></section>'}<section class="section-heading"><div><p class="eyebrow">Ваша очередь</p><h2>Смотрю сейчас</h2></div><button class="text-link" id="library">Все ›</button></section>${homeCards(data.items, data.new_episodes || [])}</div>`;
-      const searchButton = document.getElementById('search'); if (searchButton) searchButton.onclick = search;
+      const fresh = data.new_episodes || [];
+      const bg = '/assets/anime-night.webp';
+      const pos = Number(resume?.playback?.position_seconds) || 0;
+      const dur = Number(resume?.playback?.duration_seconds) || 0;
+      const time = pos ? clock(pos) : '';
+      const remain = dur > pos ? 'осталось ' + Math.max(1, Math.round((dur - pos) / 60)) + ' мин' : '';
+      const quality = resume?.playback?.quality ? resume.playback.quality + 'p' : '';
+      const meta = [quality, remain].filter(Boolean).join(' · ');
+      const pct = dur ? Math.max(4, Math.min(96, Math.round(pos / dur * 100))) : 0;
+      const topBar = `<div class="hdr"><div class="brand">ani<b>365</b></div><button class="icon-btn" id="open-catalog" type="button" aria-label="Каталог">${icon('search')}</button></div>`;
+      const hero = resume
+        ? `<section class="hero"><div class="hero__media"><img src="${esc(bg)}" alt=""></div><div class="hero__shade"></div><div class="hero__bar"><div class="brand">ani<b>365</b></div><button class="icon-btn" id="open-catalog" type="button" aria-label="Каталог">${icon('search')}</button></div><div class="hero__copy"><div class="t-cap">Продолжить</div><h1 class="t-display" style="margin:10px 0 8px;font-size:clamp(32px,9vw,40px)">${esc(resume.title)}</h1>${meta ? `<div class="t-small">${esc(meta)}</div>` : ''}${dur ? `<div class="prog" style="margin:16px 0 0"><i style="width:${pct}%"></i></div>` : ''}<div class="hero__actions"><button class="btn" id="continue-watching" type="button">${icon('play', 18)} Продолжить${time ? ' с ' + esc(time) : ''}</button><button class="icon-btn" id="continue-all" type="button" aria-label="Все серии" style="width:50px;height:50px">${icon('lib', 21)}</button></div></div></section>`
+        : (state.library.length ? topBar : `<section class="welcome"><div class="hdr" style="padding-left:0;padding-right:0"><div class="brand">ani<b>365</b></div><button class="icon-btn" id="open-catalog" type="button" aria-label="Каталог">${icon('search')}</button></div><p class="t-cap">ani365</p><h1 class="t-display" style="font-size:34px;margin-top:8px">Ваше аниме<br>в одном месте</h1><p class="t-small" style="margin-top:10px;max-width:300px;font-size:15px">Найдите тайтл, добавьте его в библиотеку и продолжайте с того же места.</p><button class="btn" id="search" type="button" style="margin-top:18px">${icon('search', 18)} Найти аниме</button></section>`);
+      const freshCards = fresh.slice(0, 3).map(item => {
+        const num = item.last_available_episode_number || '';
+        const digits = String(num).match(/(\d+(?:[.,]\d+)?)/);
+        const poster = item.poster_url ? `<img src="${esc(item.poster_url)}" alt="">` : '';
+        return `<button class="wide-card" type="button" data-new-series="${esc(item.series_id)}" data-new-episode="${esc(item.last_available_episode_id || '')}">${poster}<span class="wide-card__body"><span class="badge">СЕРИЯ ${esc(digits ? digits[1] : '?')}</span><span class="t-h3" style="font-family:var(--font-display);display:block;margin-top:6px">${esc(item.title)}</span><span class="visually-hidden">${esc(num)}</span></span></button>`;
+      }).join('');
+      const freshBlock = fresh.length ? `<section style="margin-top:8px"><div class="sechead" style="padding:0 var(--page-x)"><h2>Вышло сегодня</h2><button class="text-link" id="library-updates" type="button">Все ${fresh.length}</button></div><div class="rail">${freshCards}</div></section>` : '';
+      root.innerHTML = `<div class="home-page"><div id="home-refresh-indicator" class="home-refresh-indicator" hidden>Потяните вниз для обновления</div>${hero}${freshBlock}<section style="margin-top:18px"><div class="sechead" style="padding:0 var(--page-x)"><h2>Смотрю</h2><button class="text-link" id="library" type="button">Все ${state.library.length}</button></div>${homeCards(state.library, fresh)}</section></div>`;
+      const searchButton = document.getElementById('search'); if (searchButton) searchButton.onclick = () => search();
+      const catalogButton = document.getElementById('open-catalog'); if (catalogButton) catalogButton.onclick = () => search();
       const libraryButton = document.getElementById('library'); if (libraryButton) libraryButton.onclick = () => library();
       const updatesButton = document.getElementById('library-updates'); if (updatesButton) updatesButton.onclick = () => library(true);
       root.querySelectorAll('[data-home-watch]').forEach(button => button.onclick = () => openHomeSeries(Number(button.dataset.homeWatch)));
       root.querySelectorAll('[data-new-series]').forEach(button => button.onclick = () => openNewEpisode(Number(button.dataset.newSeries), Number(button.dataset.newEpisode)));
-      root.querySelectorAll('[data-series]').forEach(button => button.onclick = () => details(Number(button.dataset.series)));
+      bindPosters(root);
       bindHomePullToRefresh();
-      root.querySelectorAll('.home-poster img').forEach(image => { const mark = ok => { const poster = image.closest('.home-poster'); poster?.classList.add(ok ? 'poster-ready' : 'poster-failed'); if (ok) image.classList.add('loaded'); }; image.addEventListener('load', () => mark(true), {once:true}); image.addEventListener('error', () => mark(false), {once:true}); if (image.complete) mark(image.naturalWidth > 0); });
       if (resume) {
         const seriesId = Number(resume.series_id);
-        root.querySelector('#continue-all').onclick = () => details(seriesId, true);
-        root.querySelector('#continue-watching').onclick = async () => {
+        const all = root.querySelector('#continue-all'); if (all) all.onclick = () => details(seriesId, true);
+        const go = root.querySelector('#continue-watching'); if (go) go.onclick = async () => {
           if (!await details(seriesId)) return;
-          const {playback, episodes} = state.selected;
+          const playback = state.selected.playback;
+          const episodes = state.selected.episodes;
           const savedEpisode = episodes.find(item => Number(item.id) === Number(playback?.episode_id) && !item.watched);
           if (savedEpisode) return resumeDirect(savedEpisode.id);
           const nextEpisode = episodes.find(item => !item.watched);
@@ -182,27 +222,24 @@
     return match ? Number(match[1].replace(',', '.')) : 0;
   }
   function homeCards(items, newEpisodes) {
-    if (!items.length) return '<p class="empty">Пока здесь пусто.</p>';
-    const newIds = new Set(newEpisodes.map(item => Number(item.series_id)));
-    return `<div class="home-rail" aria-label="Смотрю сейчас">${items.map(item => {
+    if (!items.length) return '<p class="empty" style="padding-top:8px">Пока здесь пусто.</p>';
+    const newIds = new Set((newEpisodes || []).map(item => Number(item.series_id)));
+    return `<div class="home-rail rail" aria-label="Смотрю сейчас">${items.map(item => {
       const watchedValue = episodeNumberValue(item.last_watched_episode_number);
       const availableValue = episodeNumberValue(item.last_available_episode_number);
       const watched = watchedValue > 0 ? watchedValue : 0;
       const available = availableValue > 0 ? availableValue : 0;
-      const playbackIsNext = item.playback && Number(item.playback.episode_id) !== Number(item.last_watched_episode_id);
-      const hasNew = newIds.has(Number(item.series_id));
       const isTrailer = /trailer|трейлер/i.test([item.series_type, item.last_watched_episode_number, item.last_available_episode_number].join(' '));
       const hasCount = !isTrailer && available > 0;
       const progress = hasCount ? Math.max(0, Math.min(100, Math.round(watched / available * 100))) : null;
       const progressMarkup = hasCount ? `<span class="home-card-progress" role="progressbar" aria-label="${watched} из ${available} серий" aria-valuenow="${progress}" aria-valuemin="0" aria-valuemax="100"><span style="width:${progress}%"></span></span>` : '';
-      const badge = hasNew ? '<span class="home-new-dot" aria-label="Новая серия" title="Новая серия"></span>' : '';
+      const hasNew = newIds.has(Number(item.series_id));
+      const badge = hasNew ? '<span class="badge" aria-label="Новая серия" title="Новая серия">NEW</span>' : '';
       const poster = item.poster_url
-        ? `<div class="home-poster"><div class="poster-skeleton" aria-hidden="true"></div><img src="${esc(item.poster_url)}" alt="" loading="lazy">${badge}${progressMarkup}</div>`
-        : `<div class="home-poster poster-fallback">${badge}${progressMarkup}</div>`;
+        ? `<div class="title-card__poster home-poster"><div class="poster-skeleton" aria-hidden="true"></div><img src="${esc(item.poster_url)}" alt="" loading="lazy">${badge}${progressMarkup}</div>`
+        : `<div class="title-card__poster poster-fallback">${badge}${progressMarkup}</div>`;
       const countText = isTrailer ? '' : hasCount ? `${watched} из ${available}` : watched > 0 ? `Просмотрено серий: ${watched}` : '';
-      const reliableNext = hasCount && watched + 1 === available;
-      const action = playbackIsNext ? 'Продолжить просмотр' : reliableNext ? `Серия ${watched + 1} →` : watched ? 'Смотреть дальше' : 'Смотреть';
-      return `<article class="home-card"><button class="home-card-button" data-home-watch="${esc(item.series_id)}">${poster}<strong title="${esc(item.title)}">${esc(item.title)}</strong>${countText ? `<span class="home-card-meta">${countText}</span>` : ''}<span class="home-card-action">${action}</span></button></article>`;
+      return `<article class="title-card home-card"><button class="home-card-button" type="button" data-home-watch="${esc(item.series_id)}">${poster}<strong class="title-card__name" title="${esc(item.title)}">${esc(item.title)}</strong>${countText ? `<span class="title-card__meta">${countText}</span>` : ''}</button></article>`;
     }).join('')}</div>`;
   }
   async function openHomeSeries(seriesId) {
@@ -253,55 +290,140 @@
       root.removeEventListener?.('touchend', end);
     };
   }
+  function icon(name, size) {
+    const s = size || 20;
+    const paths = {
+      home: '<path d="M4 11 12 4l8 7"/><path d="M6 10.5V20h12V10.5"/>',
+      search: '<circle cx="11" cy="11" r="6.5"/><path d="m16.2 16.2 4 4"/>',
+      spark: '<path d="M12 3.2 13.8 8.7 19.3 10.5 13.8 12.3 12 17.8 10.2 12.3 4.7 10.5 10.2 8.7z"/>',
+      lib: '<path d="M5 6.2c0-.7.6-1.2 1.3-1.2H9.2v14H6.3c-.7 0-1.3-.5-1.3-1.2zM10.4 7.2h4.2v11.8h-4.2zM15.8 6.2h2.9c.7 0 1.3.5 1.3 1.2v9.4c0 .7-.6 1.2-1.3 1.2h-2.9z" fill="currentColor" stroke="none"/>',
+      play: '<path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none"/>',
+      back: '<path d="M15 5 8 12l7 7"/>',
+      gear: '<circle cx="12" cy="12" r="3"/><path d="M12 3.2v2.3M12 18.5V21M3.2 12h2.3M18.5 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8 5.6 18.4"/>',
+      dl: '<path d="M12 4v10"/><path d="m8 10 4 4 4-4"/><path d="M5 19h14"/>',
+      bell: '<path d="M6 16V10a6 6 0 1 1 12 0v6l1.4 2H4.6z"/><path d="M10 19a2 2 0 0 0 4 0"/>',
+      more: '<circle cx="6" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.2" fill="currentColor" stroke="none"/>',
+      x: '<path d="M6 6l12 12M18 6 6 18"/>',
+      chev: '<path d="m9 6 6 6-6 6"/>',
+      check: '<path d="m5 12 5 5 9-10"/>',
+      plus: '<path d="M12 6v12M6 12h12"/>',
+    };
+    return `<svg class="ico" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || ''}</svg>`;
+  }
+  function skeletonHome() {
+    return `<div class="hdr"><div class="brand">ani<b>365</b></div><div class="skeleton" style="width:40px;height:40px;border-radius:50%"></div></div><div class="skeleton" style="height:250px;border-radius:0 0 28px 28px"></div><div class="page" style="margin-top:22px"><div class="skeleton" style="width:130px;height:12px;margin-bottom:14px"></div><div class="skeleton" style="width:88%;height:34px;margin-bottom:10px"></div><div class="skeleton" style="width:62%;height:34px;margin-bottom:16px"></div><div class="skeleton" style="width:70%;height:14px;margin-bottom:18px"></div><div class="row"><div class="skeleton" style="width:210px;height:50px;border-radius:25px"></div><div class="skeleton" style="width:50px;height:50px;border-radius:50%"></div></div></div><div style="margin-top:28px"><div class="skeleton" style="width:150px;height:22px;margin:0 20px 14px"></div><div class="rail"><div class="skeleton" style="flex:none;width:250px;height:112px;border-radius:18px"></div><div class="skeleton" style="flex:none;width:180px;height:112px;border-radius:18px"></div></div></div>`;
+  }
+  function bindPosters(scope) {
+    scope.querySelectorAll('.home-poster img, .title-card__poster img').forEach(image => {
+      const mark = ok => { const poster = image.closest('.home-poster, .title-card__poster'); poster?.classList.add(ok ? 'poster-ready' : 'poster-failed'); if (ok) image.classList.add('loaded'); };
+      image.addEventListener('load', () => mark(true), {once:true});
+      image.addEventListener('error', () => mark(false), {once:true});
+      if (image.complete) mark(image.naturalWidth > 0);
+    });
+  }
   async function openNewEpisode(seriesId, episodeId) {
     const loaded = await details(seriesId);
     if (!loaded || Number(state.selected?.item?.series_id) !== Number(seriesId)) return;
     if (episodeId && state.selected.episodes.some(item => Number(item.id) === Number(episodeId))) await selectEpisode(episodeId);
   }
-  function cards(items, resume = false) {
+  function cards(items) {
     if (!items.length) return '<p class="empty">Пока здесь пусто.</p>';
-    return `<section class="grid">${items.map(item => `<article class="card"><button data-series="${item.series_id}">${item.poster_url ? `<img class="poster" src="${esc(item.poster_url)}" alt="" loading="lazy">` : ''}<strong>${esc(item.title)}</strong><div class="meta">${esc(item.last_watched_episode_number || 0)} / ${esc(item.last_available_episode_number || '?')}${resume && item.playback ? ` · ${Math.floor(item.playback.position_seconds / 60)}:${String(Math.floor(item.playback.position_seconds % 60)).padStart(2,'0')}` : ''}${item.shikimori_status ? ` · ${esc(shikimoriStatus(item.shikimori_status))}` : ''}</div></button></article>`).join('')}</section>`;
+    return `<div class="stack">${items.map(item => libRow(item)).join('')}</div>`;
   }
-  function catalogCards(items, provider = 'anime365') {
-    if (!items.length) return '<p class="empty">Ничего не найдено.</p>';
-    const label = provider === 'hentai365' ? 'Hentai365' : 'Anime365';
-    return `<section class="grid">${items.map(item => `<article class="card"><button data-catalog-series="${esc(item.series_id)}">${item.poster_url ? `<img class="poster" src="${esc(item.poster_url)}" alt="" loading="lazy">` : `<div class="poster catalog-placeholder">${label}</div>`}<strong>${esc(item.title)}</strong><div class="meta">${esc(item.year || 'Год не указан')}${item.series_type ? ` · ${esc(item.series_type)}` : ''}</div></button></article>`).join('')}</section>`;
+  function catalogPoster(item) {
+    return item.poster_url
+      ? `<div class="title-card__poster"><img src="${esc(item.poster_url)}" alt="" loading="lazy"></div>`
+      : `<div class="title-card__poster catalog-placeholder">${item.provider === 'hentai365' ? '18+' : 'ani365'}</div>`;
   }
-  const shikimoriStatus = status => ({planned:'Запланировано',watching:'Смотрю',rewatching:'Пересматриваю',completed:'Просмотрено',on_hold:'Отложено',dropped:'Брошено'}[status] || status);
+  function catalogCards(items) {
+    if (!items.length) return '';
+    return `<div class="grid3">${items.map(item => `<article class="title-card" style="flex:none"><button type="button" data-catalog-series="${esc(item.series_id)}">${catalogPoster(item)}<div class="title-card__name">${esc(item.title)}</div><div class="title-card__meta">${esc(item.year || 'Год не указан')}${item.series_type ? ' · ' + esc(item.series_type) : ''}</div></button></article>`).join('')}</div>`;
+  }
   function formatTitleCount(count) { const n = Number(count) || 0; const tail = n % 10 === 1 && n % 100 !== 11 ? 'тайтл' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'тайтла' : 'тайтлов'; return `${n} ${tail}`; }
+  function libRow(item, freshIds) {
+    const watched = episodeNumberValue(item.last_watched_episode_number);
+    const available = episodeNumberValue(item.last_available_episode_number);
+    const hasCount = available > 0 && !/trailer|трейлер/i.test(String(item.series_type || '') + item.last_watched_episode_number);
+    const progress = hasCount ? Math.max(0, Math.min(100, Math.round((watched > 0 ? watched : 0) / available * 100))) : 0;
+    const meta = hasCount ? `${watched > 0 ? watched : 0} из ${available}` : (item.shikimori_status ? shikimoriStatus(item.shikimori_status) : '');
+    const isNew = freshIds && freshIds.has(Number(item.series_id));
+    const poster = item.poster_url ? `<img src="${esc(item.poster_url)}" alt="">` : '<span class="lib-poster"></span>';
+    return `<button class="lib-row" type="button" data-series="${esc(item.series_id)}">${poster}<span class="grow"><span class="t-h3" style="font-size:16px">${esc(item.title)}</span>${meta ? `<span class="t-small" style="display:block;margin:2px 0 8px">${esc(meta)}</span>` : ''}${hasCount ? `<span class="prog"><i style="width:${progress}%"></i></span>` : ''}</span>${isNew ? '<span class="badge">NEW</span>' : ''}<span class="muted">›</span></button>`;
+  }
   async function library(onlySeriesIds = null) {
     try {
       state.view = 'library';
+      state.libraryFilter = state.libraryFilter || 'watching';
       const data = await api('/api/library');
-      const groups = [['watching', 'Смотрю'], ['rewatching', 'Пересматриваю'], ['planned', 'Запланировано'], ['on_hold', 'Отложено'], ['dropped', 'Брошено'], ['completed', 'Просмотрено']];
+      let activeDownloads = 0;
+      try {
+        const jobs = await api('/api/downloads');
+        activeDownloads = (jobs.items || []).filter(job => job && (job.status === 'queued' || job.status === 'preparing')).length;
+      } catch (_) {}
+      const groups = [['watching', 'Смотрю'], ['planned', 'Запланировано'], ['completed', 'Просмотрено'], ['rewatching', 'Пересматриваю'], ['on_hold', 'Отложено'], ['dropped', 'Брошено']];
       const hentaiItems = state.adultCatalog ? (data.hentai_items || []) : [];
       const isUpdates = onlySeriesIds === true;
       const updateSeriesIds = isUpdates ? [...new Set((data.new_episodes || []).map(item => Number(item.series_id)))] : null;
-      root.innerHTML = '<section class="page-heading"><p class="eyebrow">Личная коллекция</p><div><h1>' + (isUpdates ? 'Обновления' : 'Моё аниме') + '</h1><span class="count-badge">' + esc(formatTitleCount(isUpdates ? updateSeriesIds.length : Object.values(data.groups || {}).reduce((sum, items) => sum + items.length, hentaiItems.length))) + '</span></div></section><label class="search-field"><span>⌕</span><input id="library-search" placeholder="Поиск по названию"></label><div id="library-groups"></div><button class="action secondary back">Назад</button>';
-      useBack(); root.querySelector('.back').onclick = home;
+      const freshIds = new Set((data.new_episodes || []).map(item => Number(item.series_id)));
+      const total = isUpdates ? updateSeriesIds.length : Object.values(data.groups || {}).reduce((sum, items) => sum + items.length, hentaiItems.length);
+      const badge = activeDownloads ? `<span class="badge-count">${activeDownloads}</span>` : '';
+      const glyph = name => typeof icon === 'function' ? icon(name, 19) : '';
+      root.innerHTML = `<div class="hdr"><h1>${isUpdates ? 'Обновления' : 'Моё'}</h1><div class="hdr-actions"><button class="icon-btn" type="button" id="open-downloads" aria-label="Загрузки">${glyph('dl')}${badge}</button><button class="icon-btn" type="button" data-nav="settings" aria-label="Настройки">${glyph('gear')}</button></div></div><p class="t-small" style="padding:4px var(--page-x) 0">${esc(formatTitleCount(total))}</p><div class="chip-row" id="library-chips" style="margin-top:14px"></div><div class="page" style="margin-top:12px"><label class="field"><span class="muted">${glyph('search')}</span><input id="library-search" placeholder="Поиск по моему списку"></label></div><div class="page" id="library-groups" style="margin-top:16px"></div>${isUpdates ? '<div class="page"><button class="btn btn--ghost back" type="button">Назад</button></div>' : ''}`;
+      useBack();
+      const backBtn = root.querySelector('.back'); if (backBtn) backBtn.onclick = home;
+      const downloadsBtn = root.querySelector('#open-downloads'); if (downloadsBtn) downloadsBtn.onclick = () => downloads();
       const search = root.querySelector('#library-search');
       const render = () => {
         const query = search.value.trim().toLocaleLowerCase();
         const allowed = updateSeriesIds ? new Set(updateSeriesIds) : null;
-        const sections = groups.map(([status, label]) => {
-          const items = (data.groups?.[status] || []).filter(item => (!allowed || allowed.has(Number(item.series_id))) && (!query || String(item.title || '').toLocaleLowerCase().includes(query)));
-          return items.length ? `<details class="library-group" open><summary>${label} · ${items.length}</summary>${cards(items)}</details>` : '';
-        }).join('') + (() => { const items = hentaiItems.filter(item => (!allowed || allowed.has(Number(item.series_id))) && (!query || String(item.title || '').toLocaleLowerCase().includes(query))); return items.length ? `<details class="library-group"><summary>Hentai365 · ${items.length}</summary>${cards(items)}</details>` : ''; })();
-        root.querySelector('#library-groups').innerHTML = sections || '<p class="empty">Ничего не найдено.</p>';
-        root.querySelectorAll('[data-series]').forEach(button => button.onclick = () => details(Number(button.dataset.series)));
+        const chips = groups.map(([status, label]) => {
+          const count = (data.groups?.[status] || []).filter(item => !allowed || allowed.has(Number(item.series_id))).length;
+          const pressed = state.libraryFilter === status;
+          return `<button type="button" class="chip" data-status="${status}" aria-pressed="${pressed ? 'true' : 'false'}">${label} ${count}</button>`;
+        });
+        if (hentaiItems.length) chips.push(`<button type="button" class="chip" data-status="hentai" aria-pressed="${state.libraryFilter === 'hentai' ? 'true' : 'false'}">18+ ${hentaiItems.length}</button>`);
+        const chipHost = root.querySelector('#library-chips');
+        if (chipHost) {
+          chipHost.innerHTML = chips.join('');
+          chipHost.querySelectorAll('[data-status]').forEach(button => button.onclick = () => { state.libraryFilter = button.dataset.status; render(); });
+        }
+        const pool = state.libraryFilter === 'hentai' ? hentaiItems : (data.groups?.[state.libraryFilter] || []);
+        const items = pool.filter(item => (!allowed || allowed.has(Number(item.series_id))) && (!query || String(item.title || '').toLocaleLowerCase().includes(query)));
+        const host = root.querySelector('#library-groups');
+        const numeric = value => { const match = String(value ?? '').match(/(?:^|\D)(\d+(?:[.,]\d+)?)/); return match ? Number(match[1].replace(',', '.')) : 0; };
+        const row = item => {
+          const watched = numeric(item.last_watched_episode_number);
+          const available = numeric(item.last_available_episode_number);
+          const hasCount = available > 0;
+          const progress = hasCount ? Math.max(0, Math.min(100, Math.round((watched > 0 ? watched : 0) / available * 100))) : 0;
+          const meta = hasCount ? `${watched > 0 ? watched : 0} из ${available}` : '';
+          const poster = item.poster_url ? `<img src="${esc(item.poster_url)}" alt="">` : '<span class="lib-poster"></span>';
+          const isNew = freshIds.has(Number(item.series_id));
+          return `<button class="lib-row" type="button" data-series="${esc(item.series_id)}">${poster}<span class="grow"><span class="t-h3" style="font-size:16px">${esc(item.title)}</span>${meta ? `<span class="t-small" style="display:block;margin:2px 0 8px">${esc(meta)}</span>` : ''}${hasCount ? `<span class="prog"><i style="width:${progress}%"></i></span>` : ''}</span>${isNew ? '<span class="badge">NEW</span>' : ''}<span class="muted">›</span></button>`;
+        };
+        if (!total && !query) {
+          host.innerHTML = `<div class="empty"><div class="empty-art" aria-hidden="true"><span></span><span></span><span></span></div><h2 class="t-h1" style="font-size:26px">Здесь пока тихо</h2><p class="t-small" style="font-size:14.5px;line-height:1.5;max-width:290px">Добавьте первое аниме, и сюда придут прогресс, новые серии и продолжения.</p><button class="btn" type="button" id="empty-search" style="width:240px">Найти аниме</button><button class="btn btn--ghost" type="button" data-nav="settings" style="width:240px">Подключить Shikimori</button></div>`;
+          const emptySearch = host.querySelector && host.querySelector('#empty-search'); if (emptySearch) emptySearch.onclick = () => search();
+        } else if (!items.length) {
+          host.innerHTML = '<p class="empty">Ничего не найдено.</p>';
+        } else {
+          host.innerHTML = items.map(row).join('');
+          if (host.querySelectorAll) host.querySelectorAll('[data-series]').forEach(button => button.onclick = () => details(Number(button.dataset.series)));
+        }
+        if (typeof bindNav === 'function') bindNav(root);
       };
       search.addEventListener('input', render); render();
     } catch (error) { fail(error); }
   }
   function recommendationCards(items) {
-    return `<section class="grid">${items.map(item => {
-      const poster = item.poster_url ? `<img class="poster" src="${esc(item.poster_url)}" alt="" loading="lazy">` : '<div class="poster catalog-placeholder">Anime365</div>';
-      const heading = `<strong>${esc(item.title)}</strong><div class="meta">${esc(item.year || 'Год не указан')}${item.kind || item.series_type ? ` · ${esc(item.kind || item.series_type)}` : ''}</div>`;
-      const opener = item.anime365_series_id ? `<button data-recommendation="${esc(item.anime365_series_id)}">${poster}${heading}</button>` : `${poster}${heading}`;
+    return `<div class="stack">${items.map(item => {
+      const poster = item.poster_url ? `<img src="${esc(item.poster_url)}" alt="">` : '<div class="title-card__poster catalog-placeholder" style="width:96px;height:144px;flex:none">ani365</div>';
       const reason = item.reason ? `<p class="recommendation-reason">${esc(item.reason)}</p><button type="button" class="reason-toggle" data-reason-toggle>Подробнее</button>` : '';
       const missing = item.anime365_series_id ? '' : '<p class="meta">Нет карточки Anime365</p>';
-      return `<article class="card">${opener}${reason}${missing}</article>`;
-    }).join('')}</section>`;
+      const watch = item.anime365_series_id ? `<button class="btn btn--sm" type="button" data-recommendation="${esc(item.anime365_series_id)}">${typeof icon === 'function' ? icon('play', 14) : ''} Смотреть</button>` : '';
+      const plan = item.shikimori_anime_id ? `<label class="btn btn--sm btn--ghost interest" aria-label="В планы"><input class="sr" type="checkbox" data-interest="${esc(item.shikimori_anime_id)}" ${item.interested ? 'checked' : ''}>+</label>` : '';
+      return `<article class="rec-card">${poster}<div class="grow" style="display:flex;flex-direction:column;min-width:0"><div class="t-h2" style="font-size:19px">${esc(item.title)}</div><div class="t-small" style="margin:3px 0 8px">${esc(item.year || 'Год не указан')}${item.kind || item.series_type ? ' · ' + esc(item.kind || item.series_type) : ''}</div>${item.reason ? '<div class="t-cap" style="font-size:10px;margin-bottom:4px">Почему вам зайдёт</div>' : ''}${reason}${missing}<div style="display:flex;gap:8px;margin-top:auto;padding-top:10px">${watch}${plan}</div></div></article>`;
+    }).join('')}</div>`;
   }
   function bindReasonToggles(scope) {
     scope.querySelectorAll('[data-reason-toggle]').forEach(button => {
@@ -320,10 +442,10 @@
     });
   }
   const RECOMMENDATION_MOODS = [
-    ['cyberpunk', 'Киберпанк'], ['isekai', 'Исекай'], ['magic', 'Магические битвы'],
+    ['any', 'Любое'], ['cyberpunk', 'Киберпанк'], ['isekai', 'Исекай'], ['magic', 'Магические битвы'],
     ['swords', 'Мечники/самураи'], ['dark', 'Мрачное'], ['light', 'Лёгкое/комедия'],
     ['romance', 'Романтика'], ['psychological', 'Психологическое'], ['sports', 'Спорт'],
-    ['slice', 'Повседневность'], ['any', 'Любое'],
+    ['slice', 'Повседневность'],
   ];
   function cleanMoodNote(value) {
     return String(value || '').replace(/[\u0000-\u001f\u007f<>`«»]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
@@ -357,7 +479,7 @@
         const body = pick.items && pick.items.length ? recommendationCards(pick.items) : `<p class="empty">${esc(pick.notice || 'В этой подборке не было тайтлов.')}</p>`;
         return `<section class="panel"><p class="meta">${esc(when)} · ${esc(verdict)}${moodText}${liked.length ? ` · Интересно: ${esc(liked.join(', '))}` : ''}</p>${body}</section>`;
       }).join('');
-      root.innerHTML = `<section class="page-heading"><p class="eyebrow">${esc(source === 'xai' ? 'Grok' : 'ChatGPT')}</p><h1>История подборок</h1></section>${blocks || '<p class="empty">Пока нет прошлых подборок.</p>'}<button class="action secondary back">Назад</button>`;
+      root.innerHTML = `<section class="page-top"><p class="t-cap">${esc(source === 'xai' ? 'Grok' : 'ChatGPT')}</p><h1>История подборок</h1></section><div class="page">${blocks || '<p class="empty">Пока нет прошлых подборок.</p>'}</div><div class="page"><button class="btn btn--ghost back" type="button">Назад</button></div>`;
       useBack(); root.querySelector('.back').onclick = () => recommendations(source);
       root.querySelectorAll('[data-recommendation]').forEach(button => button.onclick = async () => {
         try { await openRecommendation((data.items || []).flatMap(pick => pick.items || []), button.dataset.recommendation); }
@@ -366,6 +488,14 @@
       bindReasonToggles(root);
     } catch (error) { fail(error); }
   }
+  function continuationRail(items) {
+    if (!items.length) return '';
+    return `<section style="margin-top:8px"><div class="sechead" style="padding:0 var(--page-x)"><h2 class="t-h3" style="font-family:var(--font-display)">Вышло продолжение</h2><span class="t-small">${items.length}</span></div><div class="rail">${items.map(item => {
+      const open = item.anime365_series_id ? ` data-recommendation="${esc(item.anime365_series_id)}"` : '';
+      const kind = item.kind === 'movie' ? 'ФИЛЬМ' : (item.episodes ? item.episodes + ' СЕЗОН' : 'ПРОДОЛЖЕНИЕ');
+      return `<button class="wide-card" type="button" style="flex:0 0 280px;height:96px"${open}>${item.poster_url ? `<img src="${esc(item.poster_url)}" alt="">` : ''}<span class="wide-card__body"><span class="badge badge--accent">${esc(kind)}</span><span class="t-h3" style="font-family:var(--font-display);display:block;margin-top:5px">${esc(item.title)}</span></span></button>`;
+    }).join('')}</div></section>`;
+  }
   async function recommendations(preferredSource) {
     clearTimeout(recommendationTimer);
     try {
@@ -373,8 +503,7 @@
       const data = await api('/api/recommendations');
       if (state.view !== 'recommendations') return;
       if (!data.shikimori_connected) {
-        root.innerHTML = `<section class="page-heading"><p class="eyebrow">Для вас</p><h1>Рекомендации</h1><p class="meta">Подбор опирается на ваш список и оценки Shikimori.</p></section><section class="panel"><p>Сначала подключите Shikimori.</p>${data.shikimori_configured ? '<button class="action" id="connect-shikimori">Подключить Shikimori</button>' : '<p class="meta">OAuth Shikimori ещё не настроен на сервере.</p>'}</section><button class="action secondary back">Назад</button>`;
-        useBack(); root.querySelector('.back').onclick = more;
+        root.innerHTML = `<section class="page-top"><p class="t-cap">Шаг 1 из 2</p><h1>Какое настроение?</h1><p class="t-small" style="margin-top:8px">Подбор опирается на список и оценки Shikimori.</p></section><section class="page" style="margin-top:16px"><div class="panel"><p>Сначала подключите Shikimori.</p>${data.shikimori_configured ? '<button class="btn" id="connect-shikimori" type="button">Подключить Shikimori</button>' : '<p class="meta">OAuth Shikimori ещё не настроен на сервере.</p>'}</div></section>`;
         const connect = root.querySelector('#connect-shikimori');
         if (connect) connect.onclick = async () => { try { const result = await api('/api/shikimori/connect', {method:'POST'}); location.href = result.authorization_url; } catch (error) { fail(error); } };
         return;
@@ -397,27 +526,34 @@
       const active = moodActive();
       const moodStatus = job && job.mood_label && job.mood_label !== 'Любое' ? ` Настроение: ${job.mood_label}.` : '';
       const statusText = !job ? '' : active && job.state === 'queued' ? `Подбор в очереди.${moodStatus} Можно закрыть приложение — запрос не продублируется.` : active && job.state === 'running' ? `Подбираем аниме.${moodStatus} Прошлая подборка остаётся на экране.` : jobForMood() && job.state === 'failed' ? job.error_message || 'Не удалось подобрать аниме.' : running ? `Для другого настроения подбор ещё идёт${job.mood_label ? `: ${job.mood_label}` : ''}.` : '';
+      const statusClass = jobForMood() && job && job.state === 'failed' ? 'error' : 'meta';
       const remaining = Math.max(0, Number(current.daily_limit) - Number(current.daily_used));
       const continuations = data.continuations || [];
-      const continuationBlock = continuations.length ? `<section class="panel"><h2>Вышло продолжение</h2><p class="meta">Следующий сезон того, что вы уже досмотрели. Это не занимает место в подборке.</p>${recommendationCards(continuations.map(item => ({...item, reason: item.caption || (item.after_title ? `Продолжение «${item.after_title}» · у тебя просмотрено` : '')})) )}</section>` : '';
-      let pickBlock = '';
-      if (pick && pick.items && pick.items.length) {
+      const buttonLabel = active ? 'Обновить статус' : `Подобрать аниме · осталось ${remaining} из ${current.daily_limit}`;
+      const showResults = state.recommendationStep !== 'mood' && pick && pick.items && pick.items.length;
+      const sourceLine = `<div class="source-line"><button type="button" data-source="openai" aria-pressed="${source === 'openai' ? 'true' : 'false'}">ChatGPT</button><span class="t-small">·</span><button type="button" data-source="xai" aria-pressed="${source === 'xai' ? 'true' : 'false'}">Grok</button></div>`;
+      let body = '';
+      if (!showResults) {
+        const hint = !pick && !active ? '<p class="t-small" style="text-align:center;margin-top:10px">Нажмите «Подобрать аниме». Пришлём не больше двух тайтлов и коротко объясним, почему они могут вам зайти.</p>' : '';
+        const emptyNotice = pick && !(pick.items && pick.items.length) ? `<p class="empty">${esc(pick.notice || 'Сейчас нет тайтла, который хорошо подходит. Можно сменить настроение или попробовать другой источник.')}</p>` : '';
+        body = `${continuationRail(continuations)}<div class="page" style="margin-top:18px"><div class="t-cap">Шаг 1 из 2</div><h1 class="t-h1" style="margin-top:8px;font-size:29px">Какое настроение?</h1>${emptyNotice}<div class="mood-wrap" style="margin-top:16px">${moodOptions.map(item => `<button type="button" class="chip${selectedMoods.has(item.id) ? ' selected' : ''}" data-mood="${esc(item.id)}" aria-pressed="${selectedMoods.has(item.id) ? 'true' : 'false'}">${esc(item.label)}</button>`).join('')}</div><label class="field" style="margin-top:16px"><input id="mood-note" maxlength="80" value="${esc(moodNote)}" placeholder="или словами: «что-то уютное под дождь»"></label><button class="btn btn--block" id="recommend" type="button" style="margin-top:12px">${buttonLabel}</button>${hint}${sourceLine}<p class="${statusClass}" id="recommendation-error">${esc(statusText)}</p><button class="text-link" id="recommendation-history" type="button" style="display:block;margin:8px auto">История</button></div>`;
+      } else {
         const saved = pick.pair_skipped ? 'Пара пропущена.' : pick.pair_rating ? `Ваша оценка пары: ${pick.pair_rating}.` : '';
-        const pickMood = pick.mood_label && pick.mood_label !== 'Любое' ? `<p class="meta">Настроение: ${esc(pick.mood_label)}</p>` : '';
-        pickBlock = `${pickMood}${recommendationCards(pick.items)}<section class="panel"><h2>Как вам пара?</h2><p class="meta">Оценка пары не меняет веса жанров. Она только передаётся в следующий запрос. Отметьте, что хочется посмотреть.</p><div class="score-row" id="pair-scores">${[1,2,3,4,5,6,7,8,9,10].map(score => `<button type="button" data-score="${score}" class="${pick.pair_rating === score ? 'selected' : ''}">${score}</button>`).join('')}</div><button class="action secondary" id="skip-pair">Пропустить</button><div>${pick.items.map(item => `<label><input type="checkbox" data-interest="${esc(item.shikimori_anime_id)}" ${item.interested ? 'checked' : ''}> ${esc(item.title)}</label><br>`).join('')}</div><button class="action" id="save-feedback">Сохранить отзыв</button><p class="meta" id="feedback-state">${esc(saved)}</p></section>`;
-      } else if (pick) {
-        pickBlock = `<p class="empty">${esc(pick.notice || 'Сейчас нет тайтла, который хорошо подходит. Можно сменить настроение или попробовать другой источник.')}</p>`;
-      } else if (!active) {
-        pickBlock = '<p class="empty">Нажмите «Подобрать аниме». Пришлём не больше двух тайтлов и коротко объясним, почему они могут вам зайти.</p>';
+        const moodLabel = [...selectedMoods].filter(id => id !== 'any').map(id => (moodOptions.find(item => item.id === id) || {}).label).filter(Boolean).join(' · ');
+        const score = pick.pair_rating || 8;
+        body = `<div class="page" style="padding-top:12px;display:flex;justify-content:space-between;align-items:center"><button class="chip" type="button" id="back-mood" style="height:34px">‹ Настроение</button><span class="t-small">${esc(pick.mood_label && pick.mood_label !== 'Любое' ? pick.mood_label : moodLabel)}</span></div><div class="page" style="margin-top:12px"><div class="t-cap">Шаг 2 из 2</div><h1 class="t-h1" style="margin-top:6px;font-size:27px">Пара на вечер</h1></div><div class="page stack" style="margin-top:12px">${recommendationCards(pick.items)}<section class="score-card"><div class="row" style="justify-content:space-between"><div class="t-h3">Как вам пара?</div><div class="t-h2" id="pair-score-value" style="color:var(--accent)">${score}</div></div><input class="range" id="pair-score" type="range" min="1" max="10" value="${score}" style="--fill:${(score - 1) / 9 * 100}%"><div class="row t-small" style="justify-content:space-between"><span>1</span><span>10</span></div><div style="display:flex;gap:8px;margin-top:12px"><button class="btn btn--sm" id="save-feedback" type="button" style="flex:1">Сохранить</button><button class="btn btn--sm btn--ghost" id="skip-pair" type="button">Пропустить</button></div><p class="meta" id="feedback-state">${esc(saved)}</p></section><button class="btn btn--ghost btn--block" id="recommend" type="button">${buttonLabel}</button><p class="${statusClass}" id="recommendation-error">${esc(statusText)}</p>${sourceLine}<button class="text-link" id="recommendation-history" type="button" style="display:block;margin:8px auto">История</button></div>`;
       }
-      const moodBlock = `<section class="panel"><h2>Настроение</h2><p class="meta">Можно выбрать несколько. «Любое» подбирает как раньше, по вкусу.</p><div class="mood-chips">${moodOptions.map(item => `<button type="button" data-mood="${esc(item.id)}" class="${selectedMoods.has(item.id) ? 'selected' : ''}">${esc(item.label)}</button>`).join('')}</div><label class="mood-note">Уточнение<input id="mood-note" maxlength="80" value="${esc(moodNote)}" placeholder="Необязательно, пара слов"></label></section>`;
-      root.innerHTML = `<section class="page-heading"><p class="eyebrow">Для вас</p><h1>Рекомендации</h1><p class="meta">Оценки сравниваются с вашей обычной шкалой. «Брошено» учитывается отдельно и не штрафует жанры.</p></section><div class="source-switch"><button class="action ${source === 'openai' ? '' : 'secondary'}" data-source="openai">ChatGPT</button><button class="action ${source === 'xai' ? '' : 'secondary'}" data-source="xai">Grok</button></div><p class="meta">Сегодня осталось ${esc(remaining)} из ${esc(current.daily_limit)} для ${esc(current.label)}.</p>${current.configured ? '' : '<p class="meta">Ключ этого источника не настроен на сервере.</p>'}${moodBlock}<button class="action" id="recommend">${active ? 'Обновить статус' : 'Подобрать аниме'}</button><p class="${job && job.state === 'failed' ? 'error' : 'meta'}" id="recommendation-error">${esc(statusText)}</p>${continuationBlock}${pickBlock}<button class="action secondary" id="recommendation-history">История</button><button class="action secondary back">Назад</button>`;
-      useBack(); root.querySelector('.back').onclick = more;
-      root.querySelectorAll('[data-source]').forEach(button => button.onclick = () => recommendations(button.dataset.source));
+      if (!current.configured) body += '<p class="page meta">Ключ этого источника не настроен на сервере.</p>';
+      root.innerHTML = body;
+      root.querySelectorAll('[data-source]').forEach(button => button.onclick = () => { state.recommendationStep = showResults ? 'results' : 'mood'; recommendations(button.dataset.source); });
       const paintMoods = () => {
-        root.querySelectorAll('[data-mood]').forEach(button => button.classList.toggle('selected', selectedMoods.has(button.dataset.mood)));
+        root.querySelectorAll('[data-mood]').forEach(button => {
+          const on = selectedMoods.has(button.dataset.mood);
+          button.classList.toggle('selected', on);
+          button.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
         const recommend = root.querySelector('#recommend');
-        if (recommend) recommend.textContent = moodActive() ? 'Обновить статус' : 'Подобрать аниме';
+        if (recommend && !showResults) recommend.textContent = moodActive() ? 'Обновить статус' : `Подобрать аниме · осталось ${remaining} из ${current.daily_limit}`;
       };
       root.querySelectorAll('[data-mood]').forEach(button => button.onclick = () => {
         const id = button.dataset.mood;
@@ -432,11 +568,13 @@
       });
       const noteInput = root.querySelector('#mood-note');
       if (noteInput) noteInput.oninput = () => { moodNote = cleanMoodNote(noteInput.value); rememberMood(); paintMoods(); };
-      root.querySelector('#recommend').onclick = async () => {
+      const recommend = root.querySelector('#recommend');
+      if (recommend) recommend.onclick = async () => {
         const button = root.querySelector('#recommend');
         try {
           button.disabled = true;
           moodNote = cleanMoodNote(noteInput ? noteInput.value : moodNote);
+          state.recommendationStep = 'results';
           await api(`/api/recommendations/${source}`, {method:'POST', body:JSON.stringify({chips:[...selectedMoods], note:moodNote})});
           await recommendations(source);
         } catch (error) {
@@ -445,7 +583,10 @@
           else fail(error);
         }
       };
-      root.querySelector('#recommendation-history').onclick = () => recommendationHistory(source);
+      const history = root.querySelector('#recommendation-history');
+      if (history) history.onclick = () => recommendationHistory(source);
+      const backMood = root.querySelector('#back-mood');
+      if (backMood) backMood.onclick = () => { state.recommendationStep = 'mood'; recommendations(source); };
       const cards = [...(pick && pick.items || []), ...continuations];
       root.querySelectorAll('[data-recommendation]').forEach(button => button.onclick = async () => {
         try { await openRecommendation(cards, button.dataset.recommendation); }
@@ -454,18 +595,18 @@
       bindReasonToggles(root);
       const save = root.querySelector('#save-feedback');
       if (save && pick) {
-        let selected = pick.pair_rating || null;
-        root.querySelectorAll('[data-score]').forEach(button => button.onclick = () => {
-          selected = Number(button.dataset.score);
-          root.querySelectorAll('[data-score]').forEach(item => item.classList.toggle('selected', Number(item.dataset.score) === selected));
-        });
+        let selected = pick.pair_rating || 8;
+        const range = root.querySelector('#pair-score');
+        if (range) range.oninput = () => {
+          selected = Number(range.value);
+          const label = root.querySelector('#pair-score-value');
+          if (label) label.textContent = String(selected);
+          range.style.setProperty('--fill', ((selected - 1) / 9 * 100) + '%');
+        };
         const send = async skip => {
           const interested = [...root.querySelectorAll('[data-interest]:checked')].map(item => item.dataset.interest);
           const body = {pick_id: pick.id, skip, interested_ids: interested};
-          if (!skip) {
-            if (!selected) { root.querySelector('#feedback-state').textContent = 'Выберите оценку от 1 до 10 или пропуск.'; return; }
-            body.pair_rating = selected;
-          }
+          if (!skip) body.pair_rating = selected;
           await api(`/api/recommendations/${source}/feedback`, {method:'POST', body:JSON.stringify(body)});
           await recommendations(source);
         };
@@ -483,12 +624,12 @@
     try {
       const data = await api('/api/seasonal');
       if (state.view !== 'seasonal') return;
-      const [season, year] = data.season.split('_');
-      const label = {winter:'Зима', spring:'Весна', summer:'Лето', fall:'Осень'}[season];
+      const [season, year] = String(data.season || '').split('_');
+      const label = {winter:'Зима', spring:'Весна', summer:'Лето', fall:'Осень'}[season] || '';
       const items = data.items || [];
       const updated = data.updated_at ? new Date(data.updated_at * 1000).toLocaleString('ru-RU') : '';
-      root.innerHTML = `<section class="page-heading"><p class="eyebrow">${esc(label)} ${esc(year)}</p><h1>Новинки сезона</h1><p class="meta">Свежие сезоны, которые сейчас выходят и доступны с русским переводом.</p>${updated ? `<p class="meta">Обновлено: ${esc(updated)}${data.stale ? '. Обновление задерживается.' : ''}</p>` : ''}</section>${items.length ? `<section class="grid">${items.map(item => `<article class="card"><button data-seasonal="${esc(item.series_id)}">${item.poster_url ? `<img class="poster" src="${esc(item.poster_url)}" alt="" loading="lazy">` : '<div class="poster catalog-placeholder">Anime365</div>'}<strong>${esc(item.title)}</strong><div class="meta">${Number(item.score) > 0 ? `★ ${esc(item.score)} · ` : ''}Доступно серий: ${esc(item.available_episodes)}</div><span class="text-link">Смотреть ›</span></button></article>`).join('')}</section>` : `<p class="empty">${data.updated_at ? 'Пока нет выходящих новинок с русским переводом.' : data.refreshing ? 'Собираем новинки сезона. Список появится автоматически.' : 'Не удалось загрузить новинки. Повторим обновление позже.'}</p>`}<button class="action secondary" id="reload-seasonal">Обновить страницу</button><button class="action secondary back">Назад</button>`;
-      useBack(); root.querySelector('.back').onclick = more;
+      root.innerHTML = `<div class="hdr"><button class="icon-btn back" type="button" aria-label="Назад">${icon('back', 20)}</button></div><section class="page-top"><p class="t-cap">${esc(label)} ${esc(year)}</p><h1>Новинки сезона</h1><p class="t-small" style="margin-top:8px">Свежие сезоны с русским переводом.</p>${updated ? `<p class="t-small">Обновлено: ${esc(updated)}${data.stale ? '. Обновление задерживается.' : ''}</p>` : ''}</section><div class="page" style="margin-top:16px">${items.length ? `<div class="grid3">${items.map(item => `<article class="title-card" style="flex:none"><button type="button" data-seasonal="${esc(item.series_id)}">${item.poster_url ? `<div class="title-card__poster"><img src="${esc(item.poster_url)}" alt="" loading="lazy"></div>` : '<div class="title-card__poster catalog-placeholder">ani365</div>'}<div class="title-card__name">${esc(item.title)}</div><div class="title-card__meta">${Number(item.score) > 0 ? '★ ' + esc(item.score) + ' · ' : ''}серий: ${esc(item.available_episodes)}</div></button></article>`).join('')}</div>` : `<p class="empty">${data.updated_at ? 'Пока нет выходящих новинок с русским переводом.' : data.refreshing ? 'Собираем новинки сезона. Список появится автоматически.' : 'Не удалось загрузить новинки. Повторим обновление позже.'}</p>`}<button class="btn btn--ghost" id="reload-seasonal" type="button" style="margin-top:16px">Обновить страницу</button></div>`;
+      useBack(); root.querySelector('.back').onclick = () => library();
       root.querySelector('#reload-seasonal').onclick = seasonal;
       root.querySelectorAll('[data-seasonal]').forEach(button => button.onclick = async () => {
         try {
@@ -499,18 +640,72 @@
             series_type:item.series_type, provider:'anime365',
           })});
           await details(item.series_id);
-        } catch(error) { button.disabled = false; fail(error); }
+        } catch (error) { button.disabled = false; fail(error); }
       });
       if (data.refreshing) seasonalTimer = setTimeout(() => { if (state.view === 'seasonal') seasonal(); }, 5000);
-    } catch(error) { if (state.view === 'seasonal') fail(error); }
+    } catch (error) { if (state.view === 'seasonal') fail(error); }
   }
   async function search(provider = 'anime365') {
     if (provider === 'hentai365' && !state.adultCatalog) return more();
     state.view = provider === 'hentai365' ? 'hentai' : 'search';
-    const label = provider === 'hentai365' ? 'Hentai365' : 'Anime365';
-    root.innerHTML = `<section class="page-heading"><p class="eyebrow">${label}</p><h1>Каталог</h1></section><label class="search-field"><span>⌕</span><input id="query" placeholder="Название на русском или английском"></label><button class="action search-action" id="go">Найти</button><section id="results"></section><button class="action secondary back">Назад</button>`;
-    useBack(); root.querySelector('.back').onclick = provider === 'hentai365' ? more : home;
-    root.querySelector('#go').onclick = async () => { try { const endpoint = provider === 'hentai365' ? '/api/hentai/catalog' : '/api/catalog'; const data = await api(`${endpoint}?query=${encodeURIComponent(root.querySelector('#query').value)}`); root.querySelector('#results').innerHTML = catalogCards(data.items, provider); root.querySelectorAll('[data-catalog-series]').forEach(button => button.onclick = async () => { try { const item = data.items.find(row => Number(row.series_id) === Number(button.dataset.catalogSeries)); if (!item) throw new Error('Выбранный тайтл больше не найден. Повторите поиск.'); await api('/api/library', { method:'POST', body: JSON.stringify({ series_id:item.series_id, title:item.title, year:item.year == null ? null : String(item.year), series_type:item.series_type, provider }) }); await details(item.series_id); } catch(error) { fail(error); } }); } catch(error) { fail(error); } };
+    const adult = state.adultCatalog ? '<button type="button" class="chip" data-provider="hentai365">18+</button>' : '';
+    const kind = pref('kind', '');
+    root.innerHTML = `<section class="page-top"><h1>${provider === 'hentai365' ? 'Каталог 18+' : 'Каталог'}</h1></section><div class="page" style="margin-top:14px"><label class="field" id="catalog-field"><span style="color:var(--accent)">${icon('search', 18)}</span><input id="query" placeholder="Название на русском или английском"><button type="button" id="clear-query" aria-label="Очистить" hidden>${icon('x', 16)}</button></label></div><div class="chip-row" style="margin-top:12px"><button type="button" class="chip" data-kind="" aria-pressed="${kind ? 'false' : 'true'}">Все</button><button type="button" class="chip" data-kind="sub" aria-pressed="${kind === 'sub' ? 'true' : 'false'}">Русские субтитры</button><button type="button" class="chip" data-kind="voice" aria-pressed="${kind === 'voice' ? 'true' : 'false'}">Русская озвучка</button>${adult}<button type="button" class="chip" data-nav="seasonal">Новинки</button></div><div class="page" style="margin-top:16px"><div class="sechead"><div class="t-h3" id="catalog-count"></div><button class="text-link" id="catalog-sort" type="button">${state.catalogSort === 'old' ? 'Сначала старые' : 'Сначала новые'} ▾</button></div><div id="results"><p class="t-small">Введите название — по-русски или по-английски.</p></div></div>${provider === 'hentai365' ? '<div class="page"><button class="btn btn--ghost back" type="button">Назад</button></div>' : ''}`;
+    useBack();
+    const backBtn = root.querySelector('.back'); if (backBtn) backBtn.onclick = () => search('anime365');
+    bindNav(root);
+    const input = root.querySelector('#query');
+    const clearBtn = root.querySelector('#clear-query');
+    const paintKind = () => {
+      const current = pref('kind', '');
+      root.querySelectorAll('[data-kind]').forEach(button => button.setAttribute('aria-pressed', button.dataset.kind === current ? 'true' : 'false'));
+    };
+    root.querySelectorAll('[data-kind]').forEach(button => button.onclick = () => { setPref('kind', button.dataset.kind); paintKind(); });
+    root.querySelectorAll('[data-provider]').forEach(button => button.onclick = () => search(button.dataset.provider));
+    let lastItems = [];
+    const render = items => {
+      lastItems = items || [];
+      const sorted = [...lastItems].sort((a, b) => {
+        const ay = Number(a.year) || 0, by = Number(b.year) || 0;
+        return state.catalogSort === 'old' ? ay - by : by - ay;
+      });
+      const count = root.querySelector('#catalog-count');
+      if (count) count.textContent = sorted.length ? 'Найдено ' + sorted.length : '';
+      const host = root.querySelector('#results');
+      if (!sorted.length) {
+        host.innerHTML = `<div class="empty"><div class="empty-mark">${icon('search', 32)}</div><h2>Ничего не нашлось</h2><p class="t-small" style="font-size:14.5px;line-height:1.5;max-width:290px">Попробуйте название по-русски или по-английски, убавьте фильтры.</p><button class="btn btn--ghost btn--sm" id="reset-filters" type="button">Сбросить фильтры</button></div>`;
+        const reset = root.querySelector('#reset-filters');
+        if (reset) reset.onclick = () => { input.value = ''; clearBtn.hidden = true; setPref('kind', ''); paintKind(); host.innerHTML = '<p class="t-small">Введите название — по-русски или по-английски.</p>'; if (count) count.textContent = ''; };
+        return;
+      }
+      host.innerHTML = catalogCards(sorted.map(item => ({...item, provider})));
+      host.querySelectorAll('[data-catalog-series]').forEach(button => button.onclick = async () => {
+        try {
+          const item = sorted.find(row => Number(row.series_id) === Number(button.dataset.catalogSeries));
+          if (!item) throw new Error('Выбранный тайтл больше не найден. Повторите поиск.');
+          await api('/api/library', { method:'POST', body: JSON.stringify({ series_id:item.series_id, title:item.title, year:item.year == null ? null : String(item.year), series_type:item.series_type, provider }) });
+          await details(item.series_id);
+        } catch (error) { fail(error); }
+      });
+    };
+    const run = async () => {
+      const query = input.value.trim();
+      clearBtn.hidden = !query;
+      if (!query) { render(null); root.querySelector('#results').innerHTML = '<p class="t-small">Введите название — по-русски или по-английски.</p>'; root.querySelector('#catalog-count').textContent = ''; return; }
+      try {
+        const endpoint = provider === 'hentai365' ? '/api/hentai/catalog' : '/api/catalog';
+        const data = await api(`${endpoint}?query=${encodeURIComponent(query)}`);
+        render(data.items || []);
+      } catch (error) {
+        root.querySelector('#results').innerHTML = `<div class="error-card"><div class="t-h3">Не удалось загрузить Anime365</div><p class="t-small" style="margin:3px 0 10px">${esc(error.message)}</p><button class="btn btn--sm btn--ghost" id="retry-catalog" type="button">Повторить</button></div>`;
+        const retry = root.querySelector('#retry-catalog'); if (retry) retry.onclick = run;
+      }
+    };
+    input.addEventListener('keydown', event => { if (event.key === 'Enter') run(); });
+    let timer;
+    input.addEventListener('input', () => { clearBtn.hidden = !input.value; clearTimeout(timer); timer = setTimeout(run, 350); });
+    clearBtn.onclick = () => { input.value = ''; clearBtn.hidden = true; run(); };
+    root.querySelector('#catalog-sort').onclick = () => { state.catalogSort = state.catalogSort === 'old' ? 'new' : 'old'; root.querySelector('#catalog-sort').textContent = (state.catalogSort === 'old' ? 'Сначала старые' : 'Сначала новые') + ' ▾'; if (lastItems.length) render(lastItems); };
   }
   const hentai = () => search('hentai365');
   function backgroundImportText(item) {
@@ -519,7 +714,218 @@
     const count = item.imported_count ? ` · ${item.imported_count} тайтлов` : '';
     return `Фоновый импорт: ${label}${count}.`;
   }
-  async function settings() { try { state.view = 'settings'; const data = await api('/api/shikimori/status'); root.innerHTML = `<section class="page-heading"><p class="eyebrow">Профиль</p><h1>Настройки</h1></section><section class="panel"><label class="adult-toggle"><span>Показывать каталог 18+ на этом устройстве</span><input id="adult-catalog" type="checkbox" ${state.adultCatalog ? 'checked' : ''}></label></section><section class="panel"><h2>Shikimori</h2><p class="meta">${data.connected ? 'Подключён' : data.configured ? 'Не подключён' : 'OAuth не настроен на сервере'}</p>${data.connected ? `<label><input type="checkbox" id="shiki-sync" ${data.sync_enabled ? 'checked' : ''}> Синхронизировать просмотренные серии</label><label><input type="checkbox" id="shiki-auto-complete" ${data.auto_complete ? 'checked' : ''}> После последней серии переводить в «Просмотрено»</label><p class="meta">Авто-перевод срабатывает только после завершения последней доступной серии и только при включённой синхронизации.</p><p class="meta">${esc(backgroundImportText(data.background_import))}</p><button class="action secondary" id="save-shiki-settings">Сохранить</button><button class="action" id="import">Импортировать список</button><button class="action secondary" id="disconnect">Отключить</button>` : data.configured ? '<button class="action" id="connect">Подключить Shikimori</button>' : ''}</section><button class="action secondary back">Назад</button>`; root.querySelector('.back').onclick = more; root.querySelector('#adult-catalog').onchange = event => setAdultPreference(event.target.checked); if (data.connected) { root.querySelector('#disconnect').onclick = async () => { await api('/api/shikimori', {method:'DELETE'}); settings(); }; root.querySelector('#save-shiki-settings').onclick = async () => { try { await api('/api/shikimori/settings', {method:'PATCH',body:JSON.stringify({sync_enabled:root.querySelector('#shiki-sync').checked,auto_complete:root.querySelector('#shiki-auto-complete').checked})}); settings(); } catch(error) { fail(error); } }; root.querySelector('#import').onclick = shikimoriImport; } if (data.configured && !data.connected) root.querySelector('#connect').onclick = async () => { const result = await api('/api/shikimori/connect', {method:'POST'}); location.href = result.authorization_url; }; } catch(error) { fail(error); } }
+  function toggleRow(id, label, on) {
+    return `<button class="row" type="button" id="${id}"><span class="grow">${label}</span><span class="toggle" aria-checked="${on ? 'true' : 'false'}"></span></button>`;
+  }
+  async function settings() {
+    try {
+      state.view = 'settings';
+      const data = await api('/api/shikimori/status');
+      const kind = pref('kind', 'sub') === 'voice' ? 'voice' : 'sub';
+      const quality = pref('quality', '1080');
+      const source = state.recommendationSource || 'openai';
+      const shiki = data.connected
+        ? `<div class="section-label">Shikimori</div><div class="group"><div class="row"><span class="grow">Статус</span><span class="pill" style="color:var(--ok)">Подключён</span></div><label class="row"><span class="grow">Синхронизировать серии</span><input id="shiki-sync" type="checkbox" ${data.sync_enabled ? 'checked' : ''}></label><label class="row"><span class="grow">После финала — «Просмотрено»</span><input id="shiki-auto-complete" type="checkbox" ${data.auto_complete ? 'checked' : ''}></label><div class="row"><span class="t-small">${esc(backgroundImportText(data.background_import))}</span></div><div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn btn--sm" id="save-shiki-settings" type="button">Сохранить</button><button class="btn btn--sm btn--ghost" id="import" type="button">Импорт</button><button class="btn btn--sm btn--ghost" id="disconnect" type="button">Отключить</button></div></div>`
+        : `<div class="section-label">Shikimori</div><div class="group"><button class="row" type="button" id="connect"><span class="grow">${data.configured ? 'Подключить Shikimori' : 'OAuth не настроен на сервере'}</span><span class="muted">›</span></button></div>`;
+      root.innerHTML = `<div class="hdr"><button class="icon-btn back" type="button" aria-label="Назад">${icon('back', 20)}</button><div class="t-h3">Настройки</div><span style="width:40px"></span></div><div class="page" style="padding-bottom:24px"><div class="section-label">Просмотр</div><div class="group"><button class="row" type="button" id="pref-kind"><span class="grow">Перевод</span><span class="t-small" style="font-size:14px">${kind === 'voice' ? 'Русская озвучка' : 'Русские субтитры'}</span><span class="muted">›</span></button><button class="row" type="button" id="pref-quality"><span class="grow">Качество</span><span class="t-small" style="font-size:14px">${esc(quality)}p</span><span class="muted">›</span></button>${toggleRow('pref-next', 'Автопродолжение', pref('auto-next', 'on') !== 'off')}</div><div class="section-label">Подбор</div><div class="group"><button class="row" type="button" id="pref-source"><span class="grow">Источник</span><span class="t-small" style="font-size:14px">${source === 'xai' ? 'Grok' : 'ChatGPT'}</span><span class="muted">›</span></button></div>${shiki}<div class="section-label">Интерфейс</div><div class="group">${toggleRow('pref-haptic', 'Вибрация', pref('haptic', 'on') !== 'off')}${toggleRow('pref-full', 'Полный экран', Boolean(telegram?.isFullscreen || document.fullscreenElement))}${toggleRow('adult-catalog', 'Каталог 18+', Boolean(state.adultCatalog))}<button class="row" type="button" id="open-seasonal"><span class="grow">Новинки сезона</span><span class="muted">›</span></button>${state.adultCatalog ? '<button class="row" type="button" id="open-hentai"><span class="grow">Открыть каталог 18+</span><span class="muted">›</span></button>' : ''}</div></div>`;
+      useBack(); root.querySelector('.back').onclick = () => library();
+      const bindToggle = (id, apply) => { const button = root.querySelector('#' + id); if (!button) return; button.onclick = () => { const node = button.querySelector('.toggle'); const next = node.getAttribute('aria-checked') !== 'true'; node.setAttribute('aria-checked', next ? 'true' : 'false'); apply(next, button); }; };
+      bindToggle('pref-next', on => setPref('auto-next', on ? 'on' : 'off'));
+      bindToggle('pref-haptic', on => setPref('haptic', on ? 'on' : 'off'));
+      bindToggle('pref-full', (_on, button) => toggleAppFullscreen(button));
+      bindToggle('adult-catalog', on => { setAdultPreference(on); settings(); });
+      root.querySelector('#pref-kind').onclick = () => { setPref('kind', pref('kind', 'sub') === 'voice' ? 'sub' : 'voice'); settings(); };
+      root.querySelector('#pref-quality').onclick = () => { const order = ['1080', '720', '480']; const next = order[(order.indexOf(pref('quality', '1080')) + 1) % order.length]; setPref('quality', next); settings(); };
+      root.querySelector('#pref-source').onclick = () => { state.recommendationSource = (state.recommendationSource || 'openai') === 'openai' ? 'xai' : 'openai'; settings(); };
+      root.querySelector('#open-seasonal').onclick = () => seasonal();
+      const openHentai = root.querySelector('#open-hentai'); if (openHentai) openHentai.onclick = () => hentai();
+      const fullscreen = root.querySelector('#pref-full'); if (fullscreen) fullscreen.setAttribute('data-fullscreen', '1');
+      if (data.connected) {
+        root.querySelector('#disconnect').onclick = async () => { await api('/api/shikimori', {method:'DELETE'}); settings(); };
+        root.querySelector('#save-shiki-settings').onclick = async () => { try { await api('/api/shikimori/settings', {method:'PATCH', body:JSON.stringify({sync_enabled:root.querySelector('#shiki-sync').checked, auto_complete:root.querySelector('#shiki-auto-complete').checked})}); settings(); } catch (error) { fail(error); } };
+        root.querySelector('#import').onclick = shikimoriImport;
+      } else if (data.configured) {
+        root.querySelector('#connect').onclick = async () => { const result = await api('/api/shikimori/connect', {method:'POST'}); location.href = result.authorization_url; };
+      }
+    } catch (error) { fail(error); }
+  }
+  function ruBuckets(groups) {
+    const find = kind => (groups || []).find(group => group.kind === kind && group.language === 'ru') || null;
+    return {sub: find('sub'), voice: find('voice')};
+  }
+  function teamName(item) { return item?.authorsSummary || item?.title || 'Перевод'; }
+  function pickTeam(bucket) {
+    const items = bucket?.items || [];
+    if (!items.length) return null;
+    const playbackId = state.selected?.playback?.translation_id;
+    return items.find(item => Number(item.id) === Number(playbackId))
+      || items.find(item => Number(item.id) === Number(state.lastTeamId))
+      || items[0];
+  }
+  function titlePage(data) {
+    const item = data.item;
+    const episodes = data.episodes || [];
+    const playback = data.playback;
+    const resumeEpisode = episodes.find(ep => Number(ep.id) === Number(playback?.episode_id));
+    const nextEpisode = episodes.find(ep => !ep.watched) || episodes[episodes.length - 1];
+    const focus = resumeEpisode || nextEpisode;
+    const watchedCount = episodes.filter(ep => ep.watched).length;
+    const mode = item.notifications_enabled ? item.notification_mode : '';
+    const noteLabel = mode ? (NOTE_LABEL[mode] || mode) : 'выкл';
+    const statusLabel = item.shikimori_status ? shikimoriStatus(item.shikimori_status) : 'В списке';
+    const meta = [item.year, item.series_type, episodes.length ? episodes.length + ' эп.' : ''].filter(Boolean).join(' · ');
+    const resumeTime = playback && resumeEpisode ? clock(playback.position_seconds) : '';
+    const playLabel = resumeEpisode && !resumeEpisode.watched
+      ? `Продолжить серию ${esc(shortNumber(resumeEpisode.number))}${resumeTime ? ' · ' + esc(resumeTime) : ''}`
+      : (focus ? `Смотреть серию ${esc(shortNumber(focus.number))}` : 'Смотреть');
+    const focusIndex = Math.max(0, episodes.findIndex(ep => Number(ep.id) === Number(focus?.id)));
+    const windowStart = Math.max(0, focusIndex - 1);
+    const visible = episodes.slice(windowStart, windowStart + 4);
+    const rows = visible.map(ep => {
+      const current = Number(ep.id) === Number(focus?.id) && playback && Number(playback.episode_id) === Number(ep.id);
+      const fresh = !ep.watched && Number(ep.id) === Number(item.last_available_episode_id) && Number(ep.id) !== Number(item.last_watched_episode_id);
+      const mark = ep.watched ? icon('check', 18) : fresh ? '<span class="badge">NEW</span>' : current ? `<span style="color:var(--accent)">${icon('play', 16)}</span>` : '';
+      const sub = current && playback?.duration_seconds ? `${esc(clock(playback.position_seconds))} из ${esc(clock(playback.duration_seconds))}` : (ep.title ? esc(ep.title) : (fresh ? 'новая' : ''));
+      const poster = item.poster_url ? `<img src="${esc(item.poster_url)}" alt="" style="${ep.watched ? 'opacity:.45' : ''}">` : '';
+      const bar = current && playback?.duration_seconds ? `<i style="width:${Math.round((playback.position_seconds || 0) / playback.duration_seconds * 100)}%"></i>` : '';
+      return `<button class="ep-row" type="button" data-episode="${ep.id}"><span class="ep-thumb">${poster}${bar}</span><span class="grow"><span class="t-h3" style="font-size:15px;display:block">Серия ${esc(shortNumber(ep.number))}</span><span class="t-small" style="font-size:12.5px;display:block">${sub}</span></span>${mark}</button>`;
+    }).join('');
+    const noteMenu = [['', 'Выключены'], ['any', 'Любая новая серия'], ['subtitles', 'Русские субтитры'], ['voice', 'Русская озвучка']].map(([value, label]) => `<button type="button" data-note="${value}">${label}</button>`).join('');
+    const statusMenu = item.shikimori_status ? [['planned','Запланировано'],['watching','Смотрю'],['rewatching','Пересматриваю'],['completed','Просмотрено'],['on_hold','Отложено'],['dropped','Брошено']].map(([value, label]) => `<button type="button" data-status-set="${value}">${label}</button>`).join('') : '<button type="button" id="choose-shikimori">Привязать Shikimori</button>';
+    const more = `<button type="button" id="remove-series">Удалить из списка</button>${item.provider === 'hentai365' ? '' : '<button type="button" id="batch-download">Скачать серии</button><button type="button" id="choose-shikimori">Привязать Shikimori</button>'}${item.shikimori_status ? '<button type="button" id="refresh-shikimori">Обновить обложку</button>' : ''}`;
+    const bg = item.poster_url ? `<div class="title-bg"><img src="${esc(item.poster_url)}" alt=""></div>` : '';
+    return `<div class="title-hero">${bg}<div class="hdr" style="padding-left:0;padding-right:0"><button class="icon-btn back" type="button" aria-label="Назад">${icon('back', 20)}</button><div class="hdr-actions"><details class="more-pop"><summary class="icon-btn" aria-label="Уведомления">${icon('bell', 18)}</summary><div class="more-pop__menu">${noteMenu}</div></details><details class="more-pop"><summary class="icon-btn" aria-label="Ещё">${icon('more', 18)}</summary><div class="more-pop__menu">${more}</div></details></div></div><div class="title-main">${item.poster_url ? `<img src="${esc(item.poster_url)}" alt="">` : '<div class="detail-poster"></div>'}<div><div class="t-cap">${esc(statusLabel)}${episodes.length ? ' · ' + watchedCount + ' из ' + episodes.length : ''}</div><h1 class="t-h2" style="font-size:26px;font-weight:700;margin:8px 0">${esc(item.title)}</h1><div class="t-small">${esc(meta)}</div></div></div><div style="margin-top:18px"><button class="btn btn--block" id="play-title" type="button">${icon('play', 18)} ${playLabel}</button><div class="title-actions"><details class="more-pop" style="flex:1"><summary class="chip" style="width:100%;justify-content:center;border-radius:12px;height:42px">${icon('bell', 16)} Уведомления: ${esc(noteLabel)}</summary><div class="more-pop__menu">${noteMenu}</div></details><details class="more-pop"><summary class="chip" style="height:42px;border-radius:12px">${esc(statusLabel)} ▾</summary><div class="more-pop__menu">${statusMenu}</div></details></div><div class="sechead" style="margin-top:18px"><h2 style="font-size:19px">Серии</h2><button class="text-link" id="all-episodes" type="button">${episodes.length ? '1–' + episodes.length : ''}</button></div>${rows}</div></div>`;
+  }
+  function bindTitle(data) {
+    const seriesId = data.item.series_id;
+    useBack();
+    const backBtn = root.querySelector('.title-hero .back'); if (backBtn) backBtn.onclick = () => back();
+    const play = root.querySelector('#play-title');
+    if (play) play.onclick = () => {
+      const playback = data.playback;
+      const resumeEpisode = data.episodes.find(ep => Number(ep.id) === Number(playback?.episode_id) && !ep.watched);
+      const nextEpisode = data.episodes.find(ep => !ep.watched) || data.episodes[data.episodes.length - 1];
+      const target = resumeEpisode || nextEpisode;
+      if (!target) return;
+      if (resumeEpisode && playback?.translation_id && playback?.quality) resumeDirect(resumeEpisode.id);
+      else selectEpisode(target.id);
+    };
+    root.querySelectorAll('[data-episode]').forEach(button => button.onclick = () => selectEpisode(Number(button.dataset.episode)));
+    const all = root.querySelector('#all-episodes');
+    if (all) all.onclick = () => { const focus = data.episodes.find(ep => !ep.watched) || data.episodes[0]; if (focus) selectEpisode(focus.id); };
+    const saveNote = async mode => {
+      await api(`/api/library/${seriesId}/notifications`, {method:'PATCH', body:JSON.stringify({enabled:Boolean(mode), mode:mode || 'any'})});
+      details(seriesId);
+    };
+    root.querySelectorAll('[data-note]').forEach(button => button.onclick = async () => { try { await saveNote(button.dataset.note); } catch (error) { fail(error); } });
+    root.querySelectorAll('[data-status-set]').forEach(button => button.onclick = async () => {
+      try {
+        await api(`/api/library/${seriesId}/shikimori-status`, {method:'PATCH', body:JSON.stringify({status:button.dataset.statusSet})});
+        details(seriesId);
+      } catch (error) { fail(error); }
+    });
+    const remove = root.querySelector('#remove-series');
+    if (remove) remove.onclick = async () => { try { await api(`/api/library/${seriesId}`, {method:'DELETE'}); home(); } catch (error) { fail(error); } };
+    const batch = root.querySelector('#batch-download'); if (batch) batch.onclick = startBatchDownload;
+    root.querySelectorAll('#choose-shikimori').forEach(button => button.onclick = () => shikimoriLibraryLinks(seriesId, data.item.title));
+    const refresh = root.querySelector('#refresh-shikimori');
+    if (refresh) refresh.onclick = async () => { try { refresh.disabled = true; await api(`/api/library/${seriesId}/shikimori-metadata`, {method:'POST'}); details(seriesId); } catch (error) { fail(error); } };
+  }
+  async function details(seriesId) {
+    try {
+      state.view = 'details';
+      state.teamOpen = false;
+      const data = await api(`/api/library/${seriesId}`);
+      if (data.item.provider === 'hentai365' && !state.adultCatalog) { more(); return false; }
+      state.selected = data;
+      root.innerHTML = titlePage(data);
+      bindTitle(data);
+      bindPosters(root);
+      return true;
+    } catch (error) { fail(error); return false; }
+  }
+  function sheetMarkup(buckets, kind, team, qualities, quality) {
+    const episode = state.episode;
+    const episodes = state.selected.episodes || [];
+    const currentId = state.selected.playback?.episode_id;
+    const typeBtn = (id, label, miss) => {
+      const bucket = buckets[id];
+      const enabled = Boolean(bucket && bucket.items && bucket.items.length);
+      if (!enabled) return `<button type="button" disabled aria-disabled="true">${label}<span class="seg__miss">${miss}</span></button>`;
+      return `<button type="button" data-kind="${id}" aria-selected="${kind === id ? 'true' : 'false'}">${label}</button>`;
+    };
+    const grid = episodes.map(ep => {
+      const classes = ['ep'];
+      if (Number(ep.id) === Number(episode.id)) classes.push('ep--selected');
+      else if (ep.watched) classes.push('ep--seen');
+      else if (Number(ep.id) === Number(currentId)) classes.push('ep--current');
+      if (!ep.watched && Number(ep.id) === Number(state.selected.item.last_available_episode_id)) classes.push('ep--new');
+      return `<button type="button" class="${classes.join(' ')}" data-sheet-episode="${ep.id}">${esc(shortNumber(ep.number))}</button>`;
+    }).join('');
+    const qualityBtns = (qualities || []).map(value => `<button type="button" data-quality="${value}" aria-selected="${Number(value) === Number(quality) ? 'true' : 'false'}">${esc(value)}p</button>`).join('') || '<button type="button" disabled>нет</button>';
+    const teams = state.teamOpen && team ? `<div class="team-list">${(buckets[kind]?.items || []).map(item => `<button type="button" data-team="${item.id}">${esc(teamName(item))}</button>`).join('')}</div>` : '';
+    const play = quality ? `Смотреть · ${quality}p` : 'Смотреть';
+    return `<div class="sheet-scrim" id="sheet-scrim"></div><div class="sheet" role="dialog" aria-label="Серия ${esc(shortNumber(episode.number))}"><div class="sheet__grip"></div><div class="sheet__body"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><div class="t-h2">Серия ${esc(shortNumber(episode.number))}</div><div class="t-small" style="margin-top:3px">${esc(state.selected.item.title)}${episode.title ? ' · ' + esc(episode.title) : ''}</div></div><button class="icon-btn" id="close-sheet" type="button" aria-label="Закрыть" style="width:34px;height:34px">${icon('x', 16)}</button></div><div class="t-cap" style="margin:16px 0 10px;color:var(--muted)">Серия</div><div class="ep-grid">${grid}</div><div class="t-cap" style="margin:18px 0 10px;color:var(--muted)">Перевод</div><div class="seg">${typeBtn('sub', 'Русские субтитры', 'нет субтитров')}${typeBtn('voice', 'Русская озвучка', 'нет озвучки')}</div><button class="team-row row" id="change-team" type="button" ${team ? '' : 'disabled'}><span class="muted">文</span><span class="grow"><span class="t-h3" style="font-size:14.5px;display:block">${team ? esc(teamName(team)) : 'Нет перевода'}</span><span class="t-small" style="font-size:12px;display:block">${team ? 'последний выбор · сменить' : 'для этой серии'}</span></span><span class="muted">›</span></button>${teams}<div class="t-cap" style="margin:18px 0 10px;color:var(--muted)">Качество</div><div class="seg">${qualityBtns}</div>${episode.watched ? '<p class="t-small" style="margin-top:10px">Серия отмечена просмотренной.</p>' : '<button class="text-link" id="mark-watched" type="button" style="margin-top:8px">Отметить просмотренной</button>'}</div><div class="sheet__foot"><button class="btn" id="watch-now" type="button" style="flex:1" ${quality ? '' : 'disabled'}>${icon('play', 18)} ${play}</button><button class="btn btn--ghost" id="download-episode" type="button" style="width:50px;padding:0" aria-label="Скачать" ${quality ? '' : 'disabled'}>${icon('dl', 20)}</button></div></div>`;
+  }
+  async function paintSheet(kind) {
+    const buckets = ruBuckets(state.translationGroups || []);
+    const chosen = (buckets[kind]?.items || []).length ? kind : (buckets.sub?.items || []).length ? 'sub' : (buckets.voice?.items || []).length ? 'voice' : kind;
+    const team = (buckets[chosen]?.items || []).find(item => Number(item.id) === Number(state.translation)) || pickTeam(buckets[chosen]);
+    state.translation = team ? Number(team.id) : null;
+    state.sheetKind = chosen;
+    if (team) state.lastTeamId = team.id;
+    let qualities = state.sheetQualities || [];
+    if (team && state.sheetQualitiesFor !== team.id) {
+      const data = await api(`/api/translations/${team.id}/qualities?series_id=${encodeURIComponent(state.selected.item.series_id)}`);
+      qualities = data.items || [];
+      state.sheetQualities = qualities;
+      state.sheetQualitiesFor = team.id;
+    }
+    if (!team) { qualities = []; state.sheetQualities = []; state.sheetQualitiesFor = null; }
+    const wanted = Number(pref('quality', state.selected.playback?.quality || 1080));
+    const quality = qualities.some(value => Number(value) === wanted) ? wanted : qualities[0];
+    state.quality = quality || null;
+    state.view = 'details';
+    root.innerHTML = titlePage(state.selected) + sheetMarkup(buckets, chosen, team, qualities, quality);
+    bindTitle(state.selected);
+    bindPosters(root);
+    const close = () => details(state.selected.item.series_id);
+    const scrim = root.querySelector('#sheet-scrim'); if (scrim) scrim.onclick = close;
+    const closeBtn = root.querySelector('#close-sheet'); if (closeBtn) closeBtn.onclick = close;
+    root.querySelectorAll('[data-sheet-episode]').forEach(button => button.onclick = () => selectEpisode(Number(button.dataset.sheetEpisode)));
+    root.querySelectorAll('[data-kind]').forEach(button => button.onclick = async () => {
+      setPref('kind', button.dataset.kind);
+      state.translation = null;
+      state.sheetQualitiesFor = null;
+      try { await paintSheet(button.dataset.kind); } catch (error) { fail(error); }
+    });
+    const change = root.querySelector('#change-team');
+    if (change) change.onclick = () => { state.teamOpen = !state.teamOpen; paintSheet(chosen); };
+    root.querySelectorAll('[data-team]').forEach(button => button.onclick = async () => {
+      state.translation = Number(button.dataset.team);
+      state.lastTeamId = state.translation;
+      state.teamOpen = false;
+      state.sheetQualitiesFor = null;
+      try { await paintSheet(chosen); } catch (error) { fail(error); }
+    });
+    root.querySelectorAll('[data-quality]').forEach(button => button.onclick = () => {
+      setPref('quality', button.dataset.quality);
+      state.quality = Number(button.dataset.quality);
+      paintSheet(chosen);
+    });
+    const watch = root.querySelector('#watch-now');
+    if (watch) watch.onclick = () => { if (state.translation && state.quality) player(Number(state.quality)); };
+    const download = root.querySelector('#download-episode');
+    if (download) download.onclick = () => { if (state.quality) downloadOptions(Number(state.quality)); };
+    const mark = root.querySelector('#mark-watched');
+    if (mark) mark.onclick = async () => {
+      try {
+        mark.disabled = true;
+        await api(`/api/library/${state.selected.item.series_id}/episodes/${state.episode.id}/watched`, {method:'POST'});
+        details(state.selected.item.series_id);
+      } catch (error) { fail(error); }
+    };
+  }
   async function shikimoriImport() {
     let current;
     try { current = await api('/api/shikimori/status'); } catch(error) { fail(error); return; }
@@ -602,70 +1008,6 @@
       });
     } catch(error) { fail(error); }
   }
-  function episodePicker(data) {
-    const episodes = data.episodes || [];
-    const focusIndex = Math.max(0, episodes.findIndex(item => Number(item.id) === Number(state.episodeFocusId)));
-    const all = state.episodesFullyOpen === true;
-    const radius = Math.max(2, Number(state.episodeRadius) || 2);
-    const windowSize = Math.min(episodes.length, radius * 2 + 1);
-    const start = all ? 0 : Math.min(Math.max(0, focusIndex - radius), episodes.length - windowSize);
-    const end = all ? episodes.length : start + windowSize;
-    const visible = episodes.slice(start, end);
-    const hasMore = start > 0 || end < episodes.length;
-    return `<div id="episode-picker"><div class="episodes">${visible.map(ep => `<button class="action ${ep.watched ? 'secondary' : ''} ${Number(ep.id) === Number(state.episodeFocusId) ? 'current-episode' : ''}" data-episode="${ep.id}">${ep.watched ? '✓ ' : ''}${esc(ep.number)}</button>`).join('')}</div>${hasMore ? `<div class="episode-actions"><span class="meta">Показано ${visible.length} из ${episodes.length}</span><button class="action secondary" id="show-more-episodes">Показать ещё</button><button class="action secondary" id="show-all-episodes">Открыть полностью</button></div>` : ''}</div>`;
-  }
-  function bindEpisodePicker(data) {
-    root.querySelectorAll('[data-episode]').forEach(button => button.onclick = () => selectEpisode(Number(button.dataset.episode)));
-    const more = root.querySelector('#show-more-episodes');
-    if (more) more.onclick = () => {
-      state.episodeRadius = Math.min(data.episodes.length, (Number(state.episodeRadius) || 2) + 5);
-      root.querySelector('#episode-picker').outerHTML = episodePicker(data);
-      bindEpisodePicker(data);
-    };
-    const all = root.querySelector('#show-all-episodes');
-    if (all) all.onclick = () => {
-      state.episodesFullyOpen = true;
-      root.querySelector('#episode-picker').outerHTML = episodePicker(data);
-      bindEpisodePicker(data);
-    };
-  }
-  async function details(seriesId, showAllEpisodes = false) {
-    try {
-      state.view = 'details';
-      const data = await api(`/api/library/${seriesId}`);
-      if (data.item.provider === 'hentai365' && !state.adultCatalog) { more(); return false; }
-      state.selected = data;
-      const p = data.playback;
-      const nextEpisode = data.episodes.find(item => !item.watched) || data.episodes[data.episodes.length - 1];
-      const resumeEpisode = data.episodes.find(item => Number(item.id) === Number(p?.episode_id));
-      state.episodeFocusId = resumeEpisode?.id || nextEpisode?.id || null;
-      state.episodeRadius = 2;
-      state.episodesFullyOpen = showAllEpisodes;
-      const currentMode = data.item.notifications_enabled ? data.item.notification_mode : '';
-      const isHentai = data.item.provider === 'hentai365';
-      const shikimori = isHentai ? '' : data.item.shikimori_status
-        ? `<section class="panel"><h2>Shikimori</h2><select id="shiki-status">${[['planned','Запланировано'],['watching','Смотрю'],['rewatching','Пересматриваю'],['completed','Просмотрено'],['on_hold','Отложено'],['dropped','Брошено']].map(([value,label]) => `<option value="${value}" ${data.item.shikimori_status === value ? 'selected' : ''}>${label}</option>`).join('')}</select><button class="action secondary" id="save-shiki-status">Сохранить статус</button><button class="action secondary" id="refresh-shikimori">Обновить обложку</button><button class="action secondary" id="choose-shikimori">Перепривязать Shikimori</button></section>`
-        : `<section class="panel"><h2>Shikimori</h2><p class="meta">Привяжите тайтл из уже импортированного списка, чтобы добавить статус и обложку.</p><button class="action secondary" id="choose-shikimori">Привязать Shikimori</button></section>`;
-      const notifications = isHentai ? '' : `<section class="panel"><h2>Уведомления</h2><select id="notification-mode"><option value="">Отключены</option><option value="any" ${currentMode === 'any' ? 'selected' : ''}>Любая новая серия</option><option value="subtitles" ${currentMode === 'subtitles' ? 'selected' : ''}>Русские субтитры</option><option value="voice" ${currentMode === 'voice' ? 'selected' : ''}>Русская озвучка</option></select><button class="action secondary" id="save-notifications">Сохранить уведомления</button></section>`;
-      const resumeAvailable = p && resumeEpisode;
-      root.innerHTML = `<section class="title-header"><div><h1>${esc(data.item.title)}</h1><p class="meta">Просмотрено: ${esc(data.item.last_watched_episode_number || 0)} / ${data.episodes.length}${data.item.shikimori_status ? ` · Shikimori: ${esc(shikimoriStatus(data.item.shikimori_status))}` : ''}</p>${resumeAvailable ? `<button class="action" id="resume">Продолжить серию ${esc(resumeEpisode.number)} с ${Math.floor(p.position_seconds/60)}:${String(Math.floor(p.position_seconds%60)).padStart(2,'0')}</button>` : p ? '<p class="meta">Сохранённая серия больше недоступна. Выберите доступную серию ниже.</p>' : ''}</div>${data.item.poster_url ? `<img class="detail-poster" src="${esc(data.item.poster_url)}" alt="" loading="lazy">` : ''}</section>${notifications}${shikimori}<h2>Серии</h2>${episodePicker(data)}${isHentai ? '' : '<button class="action secondary" id="batch-download">Скачать серии</button>'}<button class="action secondary" id="remove-series">Удалить из «Смотрю»</button><button class="action secondary back">Назад</button>`;
-      useBack(); root.querySelector('.back').onclick = back;
-      const saveNotifications = root.querySelector('#save-notifications'); if (saveNotifications) saveNotifications.onclick = async () => { try {
-        const mode = root.querySelector('#notification-mode').value;
-        await api(`/api/library/${seriesId}/notifications`, {method:'PATCH', body:JSON.stringify({enabled:Boolean(mode), mode:mode || 'any'})});
-        details(seriesId);
-      } catch(error) { fail(error); } };
-      root.querySelector('#remove-series').onclick = async () => { try { await api(`/api/library/${seriesId}`, {method:'DELETE'}); home(); } catch(error) { fail(error); } };
-      const chooseShikimori = root.querySelector('#choose-shikimori'); if (chooseShikimori) chooseShikimori.onclick = () => shikimoriLibraryLinks(seriesId, data.item.title);
-      const refresh = root.querySelector('#refresh-shikimori');
-      if (refresh) refresh.onclick = async () => { try { refresh.disabled = true; refresh.textContent = 'Обновляем…'; await api(`/api/library/${seriesId}/shikimori-metadata`, {method:'POST'}); details(seriesId); } catch(error) { fail(error); } };
-      if (resumeAvailable) root.querySelector('#resume').onclick = () => resumeDirect(p.episode_id);
-      const batchDownload = root.querySelector('#batch-download'); if (batchDownload) batchDownload.onclick = startBatchDownload;
-      bindEpisodePicker(data);
-      return true;
-    } catch(error) { fail(error); return false; }
-  }
-
   async function shikimoriLibraryLinks(seriesId, initialQuery) {
     const render = async query => {
       try {
@@ -706,12 +1048,46 @@
       await selectEpisode(episodeId);
     }
   }
-  async function selectEpisode(episodeId) { try { state.episode = state.selected.episodes.find(item => item.id === episodeId); const data = await api(`/api/episodes/${episodeId}/translations?series_id=${encodeURIComponent(state.selected.item.series_id)}`); state.view = 'details'; root.innerHTML = `<h1>Серия ${esc(state.episode.number)}</h1>${state.episode.watched ? '<p class="meta">Серия отмечена просмотренной.</p>' : '<section class="panel"><button class="action secondary" id="mark-watched">Отметить просмотренной</button><p class="meta">Серия и предыдущие будут отмечены просмотренными.</p></section>'}${data.groups.map(group => `<section class="panel"><h2>${esc(group.label)}</h2>${group.items.map(item => `<button class="action secondary" data-translation="${item.id}">${esc(item.authorsSummary || item.title || 'Перевод')}</button>`).join('')}</section>`).join('')}<button class="action secondary back">Назад</button>`; useBack(); root.querySelector('.back').onclick = () => details(state.selected.item.series_id); const markWatched = root.querySelector('#mark-watched'); if (markWatched) markWatched.onclick = async () => { try { markWatched.disabled = true; markWatched.textContent = 'Отмечаем…'; await api(`/api/library/${state.selected.item.series_id}/episodes/${state.episode.id}/watched`, {method:'POST'}); details(state.selected.item.series_id); } catch(error) { fail(error); } }; root.querySelectorAll('[data-translation]').forEach(button => button.onclick = () => qualities(Number(button.dataset.translation))); } catch(error) { fail(error); } }
+  async function selectEpisode(episodeId) {
+    try {
+      state.episode = state.selected.episodes.find(item => Number(item.id) === Number(episodeId));
+      if (!state.episode) throw new Error('Серия больше недоступна.');
+      const data = await api(`/api/episodes/${episodeId}/translations?series_id=${encodeURIComponent(state.selected.item.series_id)}`);
+      state.translationGroups = data.groups || [];
+      state.translation = null;
+      state.sheetQualitiesFor = null;
+      state.teamOpen = false;
+      await paintSheet(pref('kind', 'sub') === 'voice' ? 'voice' : 'sub');
+    } catch (error) { fail(error); }
+  }
+  async function downloads() {
+    try {
+      state.view = 'downloads';
+      const data = await api('/api/downloads');
+      const rows = (data.items || []).map(job => {
+        const active = job.status === 'preparing' || job.status === 'queued';
+        const poster = job.poster_url ? `<img src="${esc(job.poster_url)}" alt="" style="width:48px;height:72px;border-radius:8px;object-fit:cover">` : '<span class="lib-poster" style="width:48px;height:72px"></span>';
+        const line = `Серия ${esc(job.episode_number)} · ${esc(job.quality)}p${job.delivery === 'telegram' ? ' · Telegram' : ''}`;
+        const foot = job.status === 'preparing' ? `<div class="row t-small" style="justify-content:space-between;margin-top:10px"><span style="color:var(--accent)">${esc(jobStatus(job.status))}</span></div>` : job.status === 'sent' ? '<span class="pill ok">Отправлено в чат ✓</span>' : `<span class="pill">${esc(jobStatus(job.status))}</span>`;
+        const actions = `${job.status === 'ready' ? `<button class="btn btn--sm" type="button" data-file="${esc(job.id)}" style="margin-top:8px">Скачать MKV</button>` : ''}${active ? `<button class="icon-btn" type="button" data-cancel="${esc(job.id)}" aria-label="Отменить" style="width:34px;height:34px">${icon('x', 16)}</button>` : ''}`;
+        return `<article class="dl-card${job.status === 'preparing' ? ' dl-card--active' : ''}"><div class="row">${poster}<div class="grow"><div class="t-h3" style="font-size:15px">${esc(job.series_title || ('Аниме #' + job.series_id))}</div><div class="t-small" style="margin:2px 0 8px">${line}</div>${job.status === 'preparing' ? '<div class="prog" style="height:5px"><i style="width:40%"></i></div>' : foot}</div>${actions}</div></article>`;
+      }).join('');
+      const hasFinished = (data.items || []).some(job => !['queued', 'preparing'].includes(job.status));
+      root.innerHTML = `<div class="hdr"><button class="icon-btn back" type="button" aria-label="Назад">${icon('back', 20)}</button></div><section class="page-top"><h1>Загрузки</h1><p class="t-small" style="margin-top:6px">Файл придёт в чат с ботом или скачается здесь. Собирается без перекодирования.</p></section><div class="page" style="margin-top:16px">${rows || '<p class="empty">Нет активных или готовых загрузок.</p>'}<div class="t-cap" style="margin:22px 0 12px;color:var(--muted)">Быстрые действия</div><button class="row" type="button" id="download-batch" style="padding:14px;border-radius:var(--r-lg);background:var(--surface-2);width:100%"><span style="color:var(--accent)">${icon('dl')}</span><span class="grow"><span class="t-h3" style="font-size:15px;display:block">Скачать несколько серий</span><span class="t-small" style="display:block">Например, 7–12, всё в одном качестве</span></span><span class="muted">›</span></button><div style="display:flex;gap:8px;margin-top:16px"><button class="btn btn--sm btn--ghost" id="refresh" type="button">Обновить</button>${hasFinished ? '<button class="btn btn--sm btn--ghost" id="clear" type="button">Скрыть завершённые</button>' : ''}</div></div>`;
+      useBack();
+      root.querySelector('.back').onclick = () => library();
+      root.querySelector('#refresh').onclick = downloads;
+      root.querySelector('#download-batch').onclick = () => state.selected ? startBatchDownload() : library();
+      const clear = root.querySelector('#clear');
+      if (clear) clear.onclick = async () => { try { await api('/api/downloads/clear', {method:'POST'}); downloads(); } catch (error) { fail(error); } };
+      root.querySelectorAll('[data-cancel]').forEach(button => button.onclick = async () => { try { await api('/api/downloads/' + encodeURIComponent(button.dataset.cancel), {method:'DELETE'}); downloads(); } catch (error) { fail(error); } });
+      root.querySelectorAll('[data-file]').forEach(button => button.onclick = async () => { try { const ticket = await api('/api/downloads/' + encodeURIComponent(button.dataset.file) + '/ticket', {method:'POST'}); location.href = ticket.url; } catch (error) { fail(error); } });
+    } catch (error) { fail(error); }
+  }
   async function qualities(translationId) { try { state.translation = translationId; const data = await api(`/api/translations/${translationId}/qualities?series_id=${encodeURIComponent(state.selected.item.series_id)}`); state.view = 'details'; root.innerHTML = `<h1>Качество</h1>${data.items.map(value => `<section class="panel"><strong>${value}p</strong><div><button class="action" data-watch="${value}">Смотреть</button><button class="action secondary" data-download="${value}">Скачать</button></div></section>`).join('')}<button class="action secondary back">Назад</button>`; root.querySelector('.back').onclick = () => selectEpisode(state.episode.id); root.querySelectorAll('[data-watch]').forEach(button => button.onclick = () => player(Number(button.dataset.watch))); root.querySelectorAll('[data-download]').forEach(button => button.onclick = () => downloadOptions(Number(button.dataset.download))); } catch(error) { fail(error); } }
   function downloadOptions(quality) { root.innerHTML = `<h1>Скачать</h1><p class="meta">${esc(state.selected.item.title)} · серия ${esc(state.episode.number)} · ${quality}p</p><section class="panel"><strong>Эта серия</strong><p class="meta">Подготовим MKV без перекодирования.</p><button class="action" id="download-browser">Скачать в Mini App</button><button class="action secondary" id="download-telegram">Отправить в Telegram</button></section><section class="panel"><strong>В поездку</strong><p class="meta">Поставить в очередь следующую серию или несколько непросмотренных.</p><button class="action secondary" id="download-travel">Выбрать серии</button></section><button class="action secondary back">Назад</button>`; root.querySelector('#download-browser').onclick = () => queueDownload(quality, 'browser'); root.querySelector('#download-telegram').onclick = () => queueDownload(quality, 'telegram'); root.querySelector('#download-travel').onclick = () => travelMode(quality); root.querySelector('.back').onclick = () => qualities(state.translation); }
   async function queueDownload(quality, delivery) { try { const job = await api('/api/downloads', {method:'POST',body:JSON.stringify({series_id:state.selected.item.series_id,episode_id:state.episode.id,translation_id:state.translation,quality,delivery})}); root.innerHTML = `<h1>Подготовка поставлена в очередь</h1><p class="meta">Серия ${esc(state.episode.number)} · ${quality}p</p><p id="job-status">${esc(job.status)}</p><button class="action secondary" id="downloads">Все загрузки</button><button class="action secondary back">К аниме</button>`; root.querySelector('#downloads').onclick = downloads; root.querySelector('.back').onclick = () => details(state.selected.item.series_id); const poll = async () => { const current = await api('/api/downloads/' + encodeURIComponent(job.id)); const node = root.querySelector('#job-status'); if (!node) return; node.textContent = jobStatus(current.status); if (current.status === 'ready') { const ticket = await api('/api/downloads/' + encodeURIComponent(job.id) + '/ticket', {method:'POST'}); node.innerHTML = `<a class="action" href="${ticket.url}">Скачать готовый MKV</a>`; return; } if (current.status === 'queued' || current.status === 'preparing') setTimeout(() => poll().catch(()=>{}), 2500); }; setTimeout(() => poll().catch(()=>{}), 1500); } catch(error) { fail(error); } }
   const jobStatus = status => ({queued:'В очереди',preparing:'Подготавливается',ready:'Готово',sent:'Отправлено в Telegram',failed:'Не удалось подготовить',cancelled:'Отменено',expired:'Срок хранения истёк'}[status] || status);
-  async function downloads() { try { state.view = 'downloads'; const data = await api('/api/downloads'); const groups = new Map(); data.items.forEach(job => { const name = job.series_title || `Аниме #${job.series_id}`; groups.set(name, [...(groups.get(name) || []), job]); }); const rows = [...groups.entries()].map(([name,jobs]) => `<section class="download-group"><h2>${esc(name)}</h2>${jobs.map(job => `<article class="panel"><strong>Серия ${esc(job.episode_number)} · ${esc(job.quality)}p</strong><p class="meta">${esc(jobStatus(job.status))}${job.delivery === 'telegram' ? ' · Telegram' : ''}</p>${job.status === 'ready' ? `<button class="action" data-file="${esc(job.id)}">Скачать MKV</button>` : ''}${['queued','preparing'].includes(job.status) ? `<button class="action secondary" data-cancel="${esc(job.id)}">Отменить</button>` : ''}${job.status === 'failed' ? '<p class="meta">Попробуйте другой перевод или качество.</p>' : ''}</article>`).join('')}</section>`).join(''); const hasFinished = data.items.some(job => !['queued','preparing'].includes(job.status)); root.innerHTML = `<section class="page-heading"><p class="eyebrow">Offline</p><h1>Загрузки</h1></section>${rows || '<p class="empty">Нет активных или готовых загрузок.</p>'}<button class="action secondary" id="refresh">Обновить</button>${hasFinished ? '<button class="action secondary" id="clear">Скрыть завершённые</button>' : ''}<button class="action secondary back">Назад</button>`; useBack(); root.querySelector('#refresh').onclick = downloads; root.querySelector('.back').onclick = home; if (hasFinished) root.querySelector('#clear').onclick = async () => { try { await api('/api/downloads/clear', {method:'POST'}); downloads(); } catch(error) { fail(error); } }; root.querySelectorAll('[data-cancel]').forEach(button => button.onclick = async () => { try { await api('/api/downloads/' + encodeURIComponent(button.dataset.cancel), {method:'DELETE'}); downloads(); } catch(error) { fail(error); } }); root.querySelectorAll('[data-file]').forEach(button => button.onclick = async () => { try { const ticket = await api('/api/downloads/' + encodeURIComponent(button.dataset.file) + '/ticket', {method:'POST'}); location.href = ticket.url; } catch(error) { fail(error); } }); } catch(error) { fail(error); } }
   async function travelMode(quality) { root.innerHTML = `<h1>В поездку</h1><p class="meta">${esc(state.selected.item.title)} · ${quality}p. В очередь попадёт текущая серия, если она ещё не просмотрена, и следующие. Будет использован выбранный перевод или доступный перевод того же типа и языка.</p><section class="panel"><label>Куда отправить<select id="travel-delivery"><option value="browser">Скачать через Mini App</option><option value="telegram">Отправить в Telegram</option></select></label></section><button class="action" data-travel-count="1">Текущую серию</button><button class="action" data-travel-count="3">Текущую и следующие 2</button><button class="action" data-travel-count="5">Текущую и следующие 4</button><button class="action secondary" data-travel-all="true">Все непросмотренные от текущей</button><button class="action secondary back">Назад</button>`; useBack(); root.querySelector('.back').onclick = () => qualities(state.translation); const start = async (count, allAvailable) => { try { const data = await api('/api/travel', {method:'POST',body:JSON.stringify({series_id:state.selected.item.series_id,anchor_episode_id:state.episode.id,translation_id:state.translation,quality,count,all_available:allAvailable,delivery:root.querySelector('#travel-delivery').value})}); root.innerHTML = `<h1>Подготовка поставлена в очередь</h1><p class="meta">Добавлено: ${esc(data.queued)} из ${esc(data.requested)}. ${esc(data.message)}</p>${data.skipped_episodes.length ? `<p class="meta">Нет подходящего перевода у серий: ${esc(data.skipped_episodes.join(', '))}</p>` : ''}${data.batch_limited ? '<p class="meta">За один запуск можно поставить не более 25 серий.</p>' : ''}<button class="action" id="downloads">Открыть загрузки</button><button class="action secondary back">К аниме</button>`; root.querySelector('#downloads').onclick = downloads; root.querySelector('.back').onclick = () => details(state.selected.item.series_id); } catch(error) { fail(error); } }; root.querySelectorAll('[data-travel-count]').forEach(button => button.onclick = () => start(Number(button.dataset.travelCount), false)); root.querySelector('[data-travel-all]').onclick = () => start(5, true); }
   function startBatchDownload() {
     state.batchDownload = {
@@ -838,7 +1214,9 @@
   }
   function playerExtrasMarkup(episodes, episode, subtitles) {
     return `<div class="video-tools" role="group" aria-label="Управление видео">
+      <button type="button" class="video-back10" title="Назад на 10 секунд">−10</button>
       <button type="button" class="video-skip" title="Вперёд на 85 секунд">+85 с</button>
+      <button type="button" class="video-fwd10" title="Вперёд на 10 секунд">+10</button>
       <label class="video-speed"><select aria-label="Скорость воспроизведения"><option value="1">1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option></select></label>
       ${subtitles ? `<details class="video-captions"><summary aria-label="Настройки субтитров" title="Субтитры">CC</summary>
         <div class="captions-panel"><p id="subtitle-status" role="status">Загружаем субтитры…</p>
@@ -847,9 +1225,12 @@
     </div>`;
   }
   function playerEpisodeList(episodes, current) {
-    return `<section class="season-episodes"><h2>Серии</h2><div class="season-scroll">${episodes.map(ep =>
-      `<button type="button" data-player-episode="${esc(ep.id)}"${ep.id === current.id ? ' aria-current="true" disabled' : ''}>
-      ${ep.watched ? '<span aria-label="Просмотрено">✓</span> ' : ''}${esc(ep.number)}</button>`).join('')}</div></section>`;
+    return `<section class="season-episodes"><h2 class="t-h3">Все серии</h2><div class="ep-grid season-scroll">${episodes.map(ep => {
+      const on = ep.id === current.id;
+      const cls = ['ep', ep.watched && !on ? 'ep--seen' : '', on ? 'ep--selected' : ''].filter(Boolean).join(' ');
+      const label = String(ep.number).replace(/\s*серия\s*/ig, '');
+      return `<button type="button" class="${cls}" data-player-episode="${esc(ep.id)}"${on ? ' aria-current="true" disabled' : ''}>${ep.watched ? '<span class="visually-hidden">Просмотрено</span>' : ''}${esc(label)}</button>`;
+    }).join('')}</div></section>`;
   }
   function bindPlayerExtras(video, episodes, current, switchEpisode) {
     const surface = video.closest('.player-surface');
@@ -859,6 +1240,10 @@
       }
     };
     surface.querySelector('.video-skip').onclick = () => seek(85);
+    const back10 = surface.querySelector('.video-back10');
+    if (back10) back10.onclick = () => seek(-10);
+    const fwd10 = surface.querySelector('.video-fwd10');
+    if (fwd10) fwd10.onclick = () => seek(10);
     surface.querySelector('.video-speed select').onchange = event => {
       video.playbackRate = Number(event.target.value);
     };
@@ -1154,7 +1539,8 @@
       const episodeType = ({tv:'ТВ', ona:'ONA', ova:'OVA', movie:'Фильм', special:'Спецвыпуск'}[episode.type] || episode.type || 'Эпизод');
       const episodeIndex = String(episode.number).match(/^(?:(?:ONA|OVA|TV)\s+)?(\d+(?:[.,]\d+)?)(?:\s+серия)?$/i);
       const episodeLabel = episodeIndex ? `Серия ${episodeIndex[1]}` : episode.number;
-      root.innerHTML = `<section class="player-page"><header class="player-heading"><div><h1>${esc(state.selected.item.title)}</h1><p class="meta">${esc(episodeLabel)} · ${esc(episodeType)}</p></div><button class="player-back action secondary" type="button">Назад</button></header><div class="player-surface"><video controls playsinline></video>${playerExtrasMarkup(episodes, episode, Boolean(result.subtitle_url))}<button class="player-exit" type="button">Выйти из полного экрана</button><section class="player-countdown" id="player-countdown" hidden aria-live="polite"><p>Серия закончена. Следующая начнётся через <strong id="countdown-seconds">10</strong> сек.</p><button class="action secondary" id="cancel-countdown">Отмена</button><button class="action" id="countdown-next">Следующая серия</button></section></div>${playerEpisodeList(episodes,episode)}<div class="player-controls"><button class="action" id="complete-episode" hidden></button><details class="player-more"><summary aria-label="Дополнительные действия">⋯</summary><button class="action secondary" id="fallback">Использовать резервный поток</button></details></div><p class="meta" id="player-progress-status" role="status" aria-live="polite"></p></section>`;
+      const nextCard = nextEpisode ? `<div class="next-card"><div class="grow"><div class="t-cap">Дальше</div><div class="t-h3">Серия ${esc(nextEpisode.number)}</div></div><button class="btn btn--sm" type="button" data-next-episode="${esc(nextEpisode.id)}">Смотреть</button></div>` : '';
+      root.innerHTML = `<section class="player-page"><header class="player-heading"><button class="icon-btn player-back" type="button" aria-label="Назад">‹</button><div class="player-heading-copy"><p class="t-small">${esc(episodeLabel)} · ${esc(state.selected.item.title)}</p></div><span style="width:40px"></span></header><div class="player-below"><div class="row" style="justify-content:space-between"><div><h1 class="t-h2">${esc(episodeLabel)}</h1><p class="t-small">${esc(state.selected.item.title)} · ${esc(episodeType)}</p></div></div></div><div class="player-surface"><video controls playsinline></video>${playerExtrasMarkup(episodes, episode, Boolean(result.subtitle_url))}<button class="player-exit" type="button">Выйти из полного экрана</button><section class="player-countdown" id="player-countdown" hidden aria-live="polite"><p>Серия закончена. Следующая начнётся через <strong id="countdown-seconds">10</strong> сек.</p><button class="action secondary" id="cancel-countdown">Отмена</button><button class="action" id="countdown-next">Следующая серия</button></section></div>${playerEpisodeList(episodes,episode)}${nextCard}<div class="player-controls"><button class="action" id="complete-episode" hidden></button><details class="player-more"><summary class="icon-btn" aria-label="Дополнительные действия">⋯</summary><button class="action secondary" id="fallback">Использовать резервный поток</button></details></div><p class="meta" id="player-progress-status" role="status" aria-live="polite"></p></section>`;
       const video = root.querySelector('video');
       const fullscreenButton = root.querySelector('#fullscreen');
       const stopWatchingFullscreen = watchPlayerFullscreen(video, fullscreenButton);
@@ -1166,6 +1552,12 @@
         state.player?.cleanup(); state.player = null;
         await selectEpisode(Number(episodeId));
       });
+      const nextJump = root.querySelector('[data-next-episode]');
+      if (nextJump) nextJump.onclick = async () => {
+        await save(true);
+        state.player?.cleanup(); state.player = null;
+        await selectEpisode(Number(nextJump.getAttribute('data-next-episode')));
+      };
       const telegramBack = telegram?.BackButton;
       const domBack = root.querySelector('.player-back');
       const leavePlayer = async () => {
@@ -1307,6 +1699,7 @@
       root.querySelector('#cancel-countdown').onclick = cancelCountdown;
       root.querySelector('#countdown-next').onclick = completeCurrent;
       const startCountdown = () => {
+        if (typeof pref === 'function' && pref('auto-next', 'on') === 'off') return;
         if (!nextEpisode || countdownTimer || disposed) return;
         countdownNode.hidden = false;
         let remaining = 10;
