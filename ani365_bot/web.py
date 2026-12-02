@@ -33,7 +33,7 @@ from .downloads import DownloadManager
 from .http import HTTPClient
 from .mal import MyAnimeList, MyAnimeListError
 from .media import MAX_SUBTITLE_FILE, MediaError, _run
-from .matching import rank_anime365_candidates, shikimori_titles
+from .matching import normalise_title, rank_anime365_candidates, shikimori_titles
 from .shikimori import Shikimori, ShikimoriError
 from .seasonal import SeasonalCatalog
 from .translations import group_translations, viewing_type
@@ -375,6 +375,71 @@ def _caught_up(item):
     seen = _episode_index(item["last_watched_episode_number"])
     latest = _episode_index(item["last_available_episode_number"])
     return seen is not None and latest is not None and seen >= latest
+
+
+_EXTRA_EPISODE = re.compile(
+    r"trailer|трейлер|special|спешл|preview|\bpv\b|\bcm\b|music|opening|ending|recap",
+    re.IGNORECASE,
+)
+
+
+def _is_story_episode(episode):
+    """Trailers, PVs and specials are not the next episode and do not gate completion."""
+    if not isinstance(episode, dict):
+        return False
+    blob = " ".join(str(episode.get(key) or "") for key in (
+        "episodeType", "type", "episodeFull", "episodeInt", "number", "episodeTitle", "title"))
+    return _EXTRA_EPISODE.search(blob) is None
+
+
+def _story_episodes(rows):
+    story = [row for row in rows or () if _is_story_episode(row)]
+    return story or list(rows or ())
+
+
+def _counted_episodes(rows):
+    """Story episodes that count toward the list total and the last-episode check."""
+    numbered = [row for row in rows or () if str(row.get("id", "")).isdigit()]
+    return _story_episodes(numbered)
+
+
+def _positive_external_id(value):
+    text = str(value or "").strip()
+    return text if text.isdigit() and int(text) > 0 else None
+
+
+def _year_of(value):
+    if isinstance(value, dict):
+        value = value.get("date") or value.get("year") or ""
+    match = re.search(r"(?:19|20)\d{2}", str(value or ""))
+    return int(match.group(0)) if match else None
+
+
+def _pick_shikimori_search(rows, title, year):
+    """One exact name, and the same year when the local card has one."""
+    wanted = normalise_title(title)
+    if len(wanted) < 2:
+        return None
+    wanted_year = _year_of(year)
+    hits = []
+    for row in rows or ():
+        if not isinstance(row, dict) or row.get("id") is None:
+            continue
+        names = [normalise_title(row.get("russian")), normalise_title(row.get("name"))]
+        english = row.get("english")
+        if isinstance(english, list):
+            names.extend(normalise_title(item) for item in english)
+        elif english:
+            names.append(normalise_title(english))
+        if wanted not in names:
+            continue
+        aired = _year_of(row.get("aired_on") or row.get("released_on"))
+        if wanted_year and aired != wanted_year:
+            continue
+        hits.append(row)
+    if len(hits) != 1:
+        return None
+    return _positive_external_id(hits[0].get("id"))
 
 
 def _episode_payload(episode, watched_id, watched_number):
@@ -1654,10 +1719,11 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
         result = store.record_playback_progress(
             user_id, series_id, episode_id, 0, 0, episode_number, ended=True,
             completion_threshold=config.playback_completion_threshold)
+        counted = _counted_episodes(rows)
+        series_complete = bool(counted) and int(counted[-1].get("id", 0) or 0) == episode_id
         if result and result["completed"] and not is_hentai_series(series_id):
             asyncio.create_task(sync_shikimori_progress(
-                user_id, series_id, episode_number,
-                series_complete=bool(rows) and int(rows[-1].get("id", 0) or 0) == episode_id))
+                user_id, series_id, episode_number, series_complete=series_complete))
         return result
 
     @app.patch("/api/library/{series_id}/shikimori-status")
@@ -1689,7 +1755,7 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
             rows = await source.episodes(upstream_series_id)
         except APIError as exc:
             _api_error(exc)
-        return len([row for row in rows if str(row.get("id", "")).isdigit()])
+        return len(_counted_episodes(rows))
 
     LIST_REFRESH_SECONDS = 45
     LIST_STALE_SECONDS = 30
@@ -1697,7 +1763,11 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
     def _list_payload(user_id, series_id, total, *, stale=False):
         connected = store.external_account_status(user_id, "shikimori")["connected"]
         rate = store.external_rate_for_series(user_id, "shikimori", series_id)
-        return {"connected": connected, "linked": bool(rate),
+        linked = bool(rate)
+        # local_only: the title is in this bot, and Shikimori has no user_rate yet.
+        # A refresh must not treat that as a deleted remote row.
+        return {"connected": connected, "linked": linked,
+                "local_only": bool(connected and not linked),
                 "status": None if not rate else rate["status"],
                 "score": None if not rate else rate["score"],
                 "episodes": 0 if not rate else int(rate["episodes"] or 0),
@@ -1767,11 +1837,63 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
         The title card paints the SQLite copy first. This call is one request,
         cached for under a minute. A rate limit, network error, or expired token
         returns that copy with ``stale`` set and does not raise.
+
+        A title that only exists in this bot has no user_rate id. Opening the
+        card does not ask Shikimori about it and does not delete the local row.
+        A stored user_rate that Shikimori no longer has is the only case that
+        drops the local link.
         """
         require_shikimori_series(series_id)
         if not store.has_watchlist(user_id, series_id):
             raise HTTPException(404, "Anime is not in your library.")
         return await _refresh_shikimori_list(user_id, series_id, 0)
+
+    def _remember_shikimori_anime_id(series_id, anime_id):
+        anime_id = _positive_external_id(anime_id)
+        if not anime_id:
+            return None
+        store.save_external_id(series_id, "shikimori", anime_id)
+        if not store.external_ids_for_series("mal", [series_id]).get(series_id):
+            store.save_external_id(series_id, "mal", anime_id)
+        return anime_id
+
+    async def _resolve_shikimori_anime_id(user_id, series_id):
+        """Shikimori anime id for a local title that has no list row yet.
+
+        Anime365 ``myAnimeListId`` is the Shikimori id. A stored MAL mapping is
+        the same number. A name-and-year search is only the fallback, and only
+        a single exact hit is kept. At most one Anime365 read and one Shikimori
+        search, under the shared per-user limit.
+        """
+        mapped = _positive_external_id(
+            store.external_ids_for_series("shikimori", [series_id]).get(series_id))
+        if mapped:
+            return mapped
+        mal_id = _positive_external_id(store.external_ids_for_series("mal", [series_id]).get(series_id))
+        if mal_id:
+            return _remember_shikimori_anime_id(series_id, mal_id)
+        try:
+            app.state.limiter.check(user_id, "shikimori-resolve", 30)
+        except HTTPException:
+            raise HTTPException(429, "Shikimori ограничил частоту запросов. Подождите и повторите.") from None
+        watch = store.get_watchlist(user_id, series_id) or {}
+        target_id = None
+        try:
+            source, _token, upstream_series_id, _provider = source_for_series(series_id)
+            read_series = getattr(source, "series", None)
+            card = await read_series(upstream_series_id) if read_series else None
+            if isinstance(card, dict):
+                target_id = _positive_external_id(card.get("myAnimeListId"))
+        except APIError:
+            target_id = None
+        if target_id:
+            return _remember_shikimori_anime_id(series_id, target_id)
+        query = str(watch.get("title") or "").strip()
+        if not query:
+            return None
+        rows = await app.state.shikimori.search_animes(query, limit=5)
+        return _remember_shikimori_anime_id(
+            series_id, _pick_shikimori_search(rows, query, watch.get("year")))
 
     @app.patch("/api/library/{series_id}/shikimori-list")
     async def update_shikimori_list(series_id: int, payload: ShikimoriListRequest,
@@ -1810,25 +1932,34 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
                 app.state.shikimori_list_cache.pop((int(user_id), int(series_id)), None)
                 return _list_payload(user_id, series_id, total)
             if rate is None:
-                target_id = store.external_ids_for_series("shikimori", [series_id]).get(series_id)
+                target_id = await _resolve_shikimori_anime_id(user_id, series_id)
                 if not target_id:
-                    raise HTTPException(409, "Сначала привяжите этот тайтл к Shikimori.")
-                created = await app.state.shikimori.create_user_rate(
-                    account["access_token"], account["external_user_id"], target_id,
-                    status=status or "planned", episodes=episodes or 0,
-                    score=0 if payload.score is None else payload.score)
-                watch = store.get_watchlist(user_id, series_id)
-                store.import_external_rates(user_id, "shikimori", [{
-                    "external_rate_id": str(created["id"]),
-                    "external_anime_id": str(target_id),
-                    "status": status or "planned",
-                    "episodes": episodes or 0,
-                    "score": None if not payload.score else payload.score,
-                    "title": (watch or {}).get("title") or "Без названия",
-                }])
-                store.link_external_user_rate(user_id, "shikimori", str(created["id"]), series_id)
-                _remember_list_read(user_id, series_id, stale=False, seconds=LIST_REFRESH_SECONDS)
-                return _list_payload(user_id, series_id, total)
+                    raise HTTPException(409, "Не удалось найти этот тайтл на Shikimori.")
+                existing = store.external_user_rate_by_anime(user_id, "shikimori", target_id)
+                if existing and existing["anime365_series_id"] not in (None, series_id):
+                    raise HTTPException(409, "Этот тайтл Shikimori уже привязан к другому Anime365 тайтлу.")
+                if existing:
+                    store.link_external_user_rate(user_id, "shikimori", existing["external_rate_id"], series_id)
+                    rate = store.external_rate_for_series(user_id, "shikimori", series_id)
+                    if rate is None:
+                        raise HTTPException(409, "Не удалось найти этот тайтл на Shikimori.")
+                else:
+                    created = await app.state.shikimori.create_user_rate(
+                        account["access_token"], account["external_user_id"], int(target_id),
+                        status=status or "planned", episodes=episodes or 0,
+                        score=0 if payload.score is None else payload.score)
+                    watch = store.get_watchlist(user_id, series_id)
+                    store.import_external_rates(user_id, "shikimori", [{
+                        "external_rate_id": str(created["id"]),
+                        "external_anime_id": str(target_id),
+                        "status": status or "planned",
+                        "episodes": episodes or 0,
+                        "score": None if not payload.score else payload.score,
+                        "title": (watch or {}).get("title") or "Без названия",
+                    }])
+                    store.link_external_user_rate(user_id, "shikimori", str(created["id"]), series_id)
+                    _remember_list_read(user_id, series_id, stale=False, seconds=LIST_REFRESH_SECONDS)
+                    return _list_payload(user_id, series_id, total)
             values = {}
             if status is not None:
                 values["status"] = status
@@ -1982,7 +2113,7 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
         watched_id, watched_number = item.get("last_watched_episode_id"), item.get("last_watched_episode_number")
         episode_rows = [_episode_payload(row, watched_id, watched_number) for row in episodes]
         return {"item": item, "playback": progress, "episodes": episode_rows,
-                "list": _list_payload(user_id, series_id, len(episode_rows))}
+                "list": _list_payload(user_id, series_id, len(_counted_episodes(episodes)))}
 
     @app.get("/api/series/{series_id}/episodes")
     async def episodes(series_id: int, user_id=Depends(authenticated_user)):
@@ -2075,10 +2206,13 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
         if result and result["completed"] and not is_hentai_series(payload.series_id):
             # Keep local playback durable even when Shikimori is temporarily
             # unavailable. The task catches all expected remote failures.
+            # A trailing trailer or special does not count as the last episode.
+            counted = _counted_episodes(rows)
+            series_complete = bool(counted) and int(counted[-1].get("id", 0) or 0) == payload.episode_id
             asyncio.create_task(sync_shikimori_progress(
                 user_id, payload.series_id,
                 str(episode.get("episodeFull") or episode.get("episodeInt") or "?"),
-                series_complete=bool(rows) and int(rows[-1].get("id", 0) or 0) == payload.episode_id))
+                series_complete=series_complete))
         return result
 
     @app.post("/api/downloads")

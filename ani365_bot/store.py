@@ -1266,6 +1266,21 @@ class Store:
             """, (series_id, user_id, provider, rate_id))
         return self.external_user_rate(user_id, provider, rate_id) if cursor.rowcount else None
 
+    def external_user_rate_by_anime(self, user_id, provider, anime_id):
+        """A list row for this Shikimori anime, whether or not it is linked to Anime365."""
+        user_id = self._positive_id(user_id, "user_id")
+        anime_id = str(anime_id or "").strip()
+        if not anime_id:
+            return None
+        row = self.db.execute("""
+            SELECT external_rate_id, external_anime_id, status, episodes, title,
+                   anime365_series_id, imported_at, score, rate_updated_at
+            FROM external_user_rates
+            WHERE user_id=? AND provider=? AND external_anime_id=?
+            ORDER BY imported_at DESC LIMIT 1
+        """, (user_id, str(provider), anime_id)).fetchone()
+        return self._external_rate(row)
+
     def external_rate_for_series(self, user_id, provider, series_id):
         user_id = self._positive_id(user_id, "user_id")
         series_id = self._positive_id(series_id, "series_id")

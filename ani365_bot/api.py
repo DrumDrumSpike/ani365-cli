@@ -284,6 +284,18 @@ class Anime365:
 
         return sorted(unique.values(), key=rank)
 
+    async def series(self, series_id):
+        """One series card, including the MAL id that matches the Shikimori id."""
+        try:
+            series_id = int(series_id)
+        except (TypeError, ValueError):
+            raise APIError("Некорректный идентификатор сериала.") from None
+        data = await self.get(f"series/{series_id}",
+                              fields="id,titles,type,typeTitle,year,myAnimeListId")
+        if not isinstance(data, dict) or data.get("id") is None:
+            raise APIError("Anime365 вернул неизвестную карточку сериала.")
+        return data
+
     async def series_by_mal_id(self, mal_id):
         """Find a title through Anime365's stable MyAnimeList filter.
 

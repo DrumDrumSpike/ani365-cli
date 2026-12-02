@@ -656,7 +656,7 @@ variants/720.m3u8?signature=private
         denied = self.client.patch("/api/library/55/shikimori-list", headers=self.headers(42),
                                    json={"status": "completed"})
         self.assertEqual(denied.status_code, 409)
-        self.assertIn("Shikimori", denied.json()["detail"])
+        self.assertIn("подключите", denied.json()["detail"].casefold())
         self.store.save_external_account(42, "shikimori", "access", "refresh", time.time() + 3600, "123")
         self.store.import_external_rates(42, "shikimori", [{
             "external_rate_id": "50", "external_anime_id": "700", "status": "watching",
@@ -758,6 +758,145 @@ variants/720.m3u8?signature=private
         self.assertFalse(gone.json()["stale"])
         self.assertIsNone(self.store.external_rate_for_series(42, "shikimori", 55))
         self.assertTrue(self.store.has_watchlist(42, 55))
+
+    def test_local_only_title_creates_shikimori_rate_61990_and_refresh_keeps_it(self):
+        """Edgerunners 2 is in the local library only. Shikimori anime id is 61990."""
+        series_id = 88001
+        self.store.add_watchlist(42, series_id, "Киберпанк: Бегущие по краю 2", 2026, "ONA")
+        self.store.save_external_account(42, "shikimori", "access", "refresh", time.time() + 3600, "123")
+        self.anime.series = AsyncMock(return_value={
+            "id": series_id, "myAnimeListId": 61990, "year": 2026,
+            "titles": {"ru": "Киберпанк: Бегущие по краю 2"},
+        })
+        self.anime.episodes = AsyncMock(return_value=[
+            {"id": 1, "episodeFull": "Трейлер", "episodeTitle": "Трейлер", "episodeType": "trailer"},
+            *[{"id": index + 1, "episodeFull": str(index), "episodeType": "ona", "episodeInt": index}
+              for index in range(1, 12)],
+        ])
+        shikimori = type("Shikimori", (), {})()
+        shikimori.get_user_rate = AsyncMock(side_effect=AssertionError("local-only refresh must not read Shikimori"))
+        shikimori.search_animes = AsyncMock(return_value=[])
+        shikimori.create_user_rate = AsyncMock(return_value={
+            "id": 501, "target_id": 61990, "status": "completed", "episodes": 11, "score": 8,
+        })
+        shikimori.update_user_rate = AsyncMock()
+        self.app.state.shikimori = shikimori
+        card = self.client.get(f"/api/library/{series_id}", headers=self.headers(42))
+        self.assertEqual(card.status_code, 200)
+        self.assertTrue(card.json()["list"]["connected"])
+        self.assertTrue(card.json()["list"]["local_only"])
+        self.assertFalse(card.json()["list"]["linked"])
+        self.assertEqual(card.json()["list"]["total"], 11)
+        opened = self.client.get(f"/api/library/{series_id}/shikimori-list", headers=self.headers(42))
+        self.assertEqual(opened.status_code, 200)
+        self.assertTrue(opened.json()["local_only"])
+        self.assertTrue(self.store.has_watchlist(42, series_id))
+        shikimori.get_user_rate.assert_not_called()
+        saved = self.client.patch(f"/api/library/{series_id}/shikimori-list", headers=self.headers(42),
+                                  json={"status": "completed", "score": 8, "episodes": 11})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertFalse(saved.json()["local_only"])
+        self.assertTrue(saved.json()["linked"])
+        self.assertEqual(saved.json()["status"], "completed")
+        self.assertEqual(saved.json()["score"], 8)
+        self.assertEqual(saved.json()["episodes"], 11)
+        self.assertEqual(shikimori.create_user_rate.await_args.args[2], 61990)
+        self.assertEqual(shikimori.create_user_rate.await_args.kwargs,
+                         {"status": "completed", "episodes": 11, "score": 8})
+        shikimori.search_animes.assert_not_called()
+        self.assertEqual(self.store.external_ids_for_series("shikimori", [series_id])[series_id], "61990")
+        rate = self.store.external_rate_for_series(42, "shikimori", series_id)
+        self.assertEqual(rate["external_rate_id"], "501")
+        self.assertEqual(rate["external_anime_id"], "61990")
+        shikimori.create_user_rate.reset_mock()
+        again = self.client.patch(f"/api/library/{series_id}/shikimori-list", headers=self.headers(42),
+                                  json={"score": 9})
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.json()["score"], 9)
+        shikimori.create_user_rate.assert_not_called()
+        self.assertEqual(shikimori.update_user_rate.await_args.kwargs, {"score": 9})
+
+    def test_missing_mal_id_uses_one_name_year_search_or_says_why(self):
+        series_id = 88002
+        self.store.add_watchlist(42, series_id, "Киберпанк: Бегущие по краю 2", 2026, "ONA")
+        self.store.save_external_account(42, "shikimori", "access", "refresh", time.time() + 3600, "123")
+        self.anime.series = AsyncMock(return_value={"id": series_id, "myAnimeListId": None, "year": 2026})
+        self.anime.episodes = AsyncMock(return_value=[{"id": 2, "episodeFull": "1", "episodeType": "ona"}])
+        shikimori = type("Shikimori", (), {})()
+        shikimori.search_animes = AsyncMock(return_value=[{
+            "id": 61990, "russian": "Киберпанк: Бегущие по краю 2", "name": "Cyberpunk: Edgerunners 2",
+            "aired_on": "2026-01-01",
+        }])
+        shikimori.create_user_rate = AsyncMock(return_value={"id": 502, "status": "watching", "episodes": 0, "score": 0})
+        self.app.state.shikimori = shikimori
+        saved = self.client.patch(f"/api/library/{series_id}/shikimori-list", headers=self.headers(42),
+                                  json={"status": "watching"})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(shikimori.search_animes.await_count, 1)
+        self.assertEqual(shikimori.create_user_rate.await_args.args[2], 61990)
+        self.assertEqual(self.store.external_ids_for_series("shikimori", [series_id])[series_id], "61990")
+        other = 88004
+        self.store.add_watchlist(42, other, "Киберпанк: Бегущие по краю 2", 2026, "ONA")
+        shikimori.search_animes = AsyncMock(return_value=[
+            {"id": 1, "russian": "Другое", "name": "Other", "aired_on": "1999-01-01"},
+            {"id": 2, "russian": "Киберпанк: Бегущие по краю 2", "name": "Cyberpunk: Edgerunners 2",
+             "aired_on": "2022-01-01"},
+        ])
+        missed = self.client.patch(f"/api/library/{other}/shikimori-list", headers=self.headers(42),
+                                   json={"status": "completed"})
+        self.assertEqual(missed.status_code, 409)
+        self.assertIn("найти", missed.json()["detail"].casefold())
+        self.assertNotIn("подключите", missed.json()["detail"].casefold())
+        self.assertNotIn("привяжите", missed.json()["detail"].casefold())
+        self.assertTrue(self.store.has_watchlist(42, other))
+        self.assertIsNone(self.store.external_rate_for_series(42, "shikimori", other))
+
+    def test_unlinked_imported_rate_is_reused_instead_of_created(self):
+        series_id = 88003
+        self.store.add_watchlist(42, series_id, "Киберпанк: Бегущие по краю 2", 2026, "ONA")
+        self.store.save_external_account(42, "shikimori", "access", "refresh", time.time() + 3600, "123")
+        self.store.import_external_rates(42, "shikimori", [{
+            "external_rate_id": "77", "external_anime_id": "61990", "status": "planned",
+            "episodes": 0, "title": "Киберпанк: Бегущие по краю 2",
+        }])
+        self.anime.series = AsyncMock(return_value={"id": series_id, "myAnimeListId": 61990})
+        self.anime.episodes = AsyncMock(return_value=[{"id": 2, "episodeFull": "1", "episodeType": "ona"}])
+        shikimori = type("Shikimori", (), {})()
+        shikimori.create_user_rate = AsyncMock(side_effect=AssertionError("existing rate must be updated"))
+        shikimori.search_animes = AsyncMock(return_value=[])
+        shikimori.update_user_rate = AsyncMock()
+        self.app.state.shikimori = shikimori
+        saved = self.client.patch(f"/api/library/{series_id}/shikimori-list", headers=self.headers(42),
+                                  json={"status": "watching", "episodes": 1})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["status"], "watching")
+        self.assertEqual(self.store.external_rate_for_series(42, "shikimori", series_id)["external_rate_id"], "77")
+        self.assertEqual(shikimori.update_user_rate.await_args.args[1], "77")
+
+    def test_trailer_does_not_block_completion(self):
+        self.store.add_watchlist(42, 55, "Киберпанк: Бегущие по краю 2")
+        self.store.save_external_account(42, "shikimori", "access", "refresh", time.time() + 3600, "123")
+        self.store.set_external_auto_complete(42, "shikimori", True)
+        self.store.import_external_rates(42, "shikimori", [{
+            "external_rate_id": "50", "external_anime_id": "61990", "status": "watching",
+            "episodes": 0, "title": "Киберпанк: Бегущие по краю 2",
+        }])
+        self.store.link_external_user_rate(42, "shikimori", "50", 55)
+        self.anime.episodes = AsyncMock(return_value=[
+            {"id": 1, "episodeFull": "Трейлер", "episodeType": "trailer"},
+            {"id": 2, "episodeFull": "1", "episodeType": "ona", "episodeInt": 1},
+        ])
+        shikimori = type("Shikimori", (), {})()
+        shikimori.update_user_rate = AsyncMock()
+        self.app.state.shikimori = shikimori
+        done = self.client.post("/api/progress", headers=self.headers(42), json={
+            "series_id": 55, "episode_id": 2, "position_seconds": 100,
+            "duration_seconds": 100, "ended": True,
+        })
+        self.assertTrue(done.json()["completed"])
+        time.sleep(0.05)
+        self.assertEqual(shikimori.update_user_rate.await_args.kwargs, {"episodes": 1, "status": "completed"})
+        self.assertEqual(self.store.external_user_rate(42, "shikimori", "50")["status"], "completed")
 
     def test_auto_complete_marks_only_the_last_episode_completed_in_shikimori(self):
         self.store.add_watchlist(42, 55, "Title")
