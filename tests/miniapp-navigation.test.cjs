@@ -33,11 +33,11 @@ function setup() {
   return {context, state, root, nodes, main, back};
 }
 
-test('more has an account-scoped adult catalog opt-in and five primary tabs', () => {
+test('more has an account-scoped adult catalog opt-in and four primary tabs', () => {
   const {context, nodes, root} = setup();
   nodes.set('.back', {});
   assert.deepEqual(Array.from(vm.runInContext('navItems.map(item => item[0])', context)),
-    ['home', 'search', 'library', 'downloads', 'more']);
+    ['home', 'search', 'recommendations', 'library']);
   context.loadAdultPreference(21);
   context.more();
   assert.doesNotMatch(root.innerHTML, /data-nav="hentai"/);

@@ -66,7 +66,7 @@ test('ordinary home-library click does not pass its MouseEvent as a filter', asy
     esc: value => String(value), fail: error => { throw error; },
   });
   await context.home();
-  assert.match(context.root.innerHTML, /Пока нет известных обновлений/);
+  assert.match(context.root.innerHTML, /Найти аниме/);
   libraryButton.onclick({type: 'click'});
   assert.deepEqual(calls, [[]]);
 });
@@ -83,7 +83,7 @@ test('home shows released episodes above the queue and opens the updates library
   await context.home();
   assert.equal((context.root.innerHTML.match(/data-new-series=/g) || []).length, 3);
   assert.match(context.root.innerHTML, /data-new-episode="701".*Тайтл.*7 серия/);
-  assert.ok(context.root.innerHTML.indexOf('Новые серии') < context.root.innerHTML.indexOf('Смотрю сейчас'));
+  assert.ok(context.root.innerHTML.indexOf('Вышло сегодня') < context.root.innerHTML.indexOf('Смотрю'));
   updatesButton.onclick({type: 'click'});
   assert.deepEqual(calls, [[true]]);
 });
