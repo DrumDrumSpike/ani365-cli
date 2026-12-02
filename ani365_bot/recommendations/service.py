@@ -9,8 +9,10 @@ import time
 from .candidates import select_candidates, user_franchises
 from .catalog import CatalogError
 from .continuations import find_continuations
-from .llm import LLMError, user_message
-from .mood import apply_mood, genre_ids_for, mood_searches, normalize_mood
+from .llm import (
+    RETRY_MAX_COMPLETION_TOKENS, Completion, LLMError, as_completion, is_truncated, user_message,
+)
+from .mood import apply_mood, genre_ids_for, genre_queries_for, mood_searches, normalize_mood
 from .parser import ParseError, parse_picks
 from .prompt import SYSTEM_PROMPT, build_user_prompt
 from .resolve import resolve_candidates
@@ -32,6 +34,40 @@ class RecommendationRequestError(Exception):
     def __init__(self, message, status):
         super().__init__(message)
         self.status = status
+
+
+class _PickAttemptError(Exception):
+    """One model reply that cannot be stored. The service retries it once."""
+
+    def __init__(self, reason, completion, invalid_ids=()):
+        super().__init__(reason)
+        self.reason = reason
+        self.completion = completion
+        self.invalid_ids = tuple(invalid_ids)
+
+
+def empty_notice(source, mood, *, reason, candidates):
+    """Russian explanation for a finished job that stored no titles."""
+    mood_label = str((mood or {}).get("label") or "Любое")
+    if reason == "catalog_empty":
+        return (f"Под «{mood_label}» каталог не вернул кандидатов. "
+                "Попробуйте ещё раз чуть позже или смените настроение.")
+    if reason == "no_sources":
+        return ("Пока не из чего собрать подборку: в списке нет оценённых жанров. "
+                "Выберите настроение или оцените несколько тайтлов.")
+    if reason == "filtered_out":
+        return (f"Под «{mood_label}» не осталось новых тайтлов. "
+                "Подходящие уже в списке Shikimori, в библиотеке или в прошлых подборках.")
+    label = SOURCE_LABELS.get(source) or "Модель"
+    count = max(0, int(candidates or 0))
+    text = f"{label} не выбрал ни одного тайтла среди {count} кандидатов под «{mood_label}»."
+    chips = [chip for chip in (mood or {}).get("chips") or () if chip != "any"]
+    if len(chips) > 1:
+        text += (" В каталоге эти настроения часто не стоят на одном тайтле — "
+                 "оставьте одно или добавьте короткое уточнение.")
+    else:
+        text += " Можно сменить настроение или коротко уточнить, что хочется."
+    return text
 
 
 class RecommendationService:
@@ -108,9 +144,14 @@ class RecommendationService:
             except (CatalogError, OSError):
                 LOG.info("Continuation refresh skipped (user=%s)", user_id)
             mood = self._job_mood(job)
-            candidates = await self._candidates(user_id, rates, metadata, profile, mood)
+            candidates, funnel = await self._candidates(user_id, rates, metadata, profile, mood)
             if not candidates:
-                self.store.complete_recommendation_job(job_id, user_id, source, [], now=self._now())
+                reason = funnel.get("empty") or "filtered_out"
+                notice = empty_notice(source, mood, reason=reason, candidates=0)
+                self._log_no_picks(user_id, source, reason=reason, candidates=0, prompt="",
+                                   funnel=funnel, completion=Completion(""))
+                self.store.complete_recommendation_job(
+                    job_id, user_id, source, [], now=self._now(), notice=notice)
                 return
             prompt = build_user_prompt(
                 profile, self.store.recent_recommendation_feedback(user_id, limit=5),
@@ -119,22 +160,41 @@ class RecommendationService:
             approx_tokens = max(1, (len(SYSTEM_PROMPT) + len(prompt)) // 4)
             LOG.debug("Recommendation prompt size user=%s source=%s chars=%s approx_tokens=%s candidates=%s",
                       user_id, source, len(prompt), approx_tokens, len(candidates))
-            raw = await self._complete(job_id, client, prompt)
             try:
-                picks = parse_picks(raw, [item["id"] for item in candidates])
-            except ParseError:
-                raw = await self._complete(job_id, client, prompt, retry=True)
-                picks = parse_picks(raw, [item["id"] for item in candidates])
-            by_id = {item["id"]: item for item in candidates}
-            self.store.complete_recommendation_job(
-                job_id, user_id, source, [{**by_id[pick["id"]], "reason": pick["reason"]} for pick in picks],
-                now=self._now())
+                picks, completion = await self._request_picks(
+                    job_id, client, prompt, [item["id"] for item in candidates],
+                    user_id=user_id, source=source, funnel=funnel)
+            except _PickAttemptError as exc:
+                self._fail_unusable(job_id, user_id, source, exc, prompt, candidates, funnel)
+                return
+            if not picks:
+                notice = empty_notice(source, mood, reason="model_abstain", candidates=len(candidates))
+                self._log_no_picks(user_id, source, reason="model_abstain", candidates=len(candidates),
+                                   prompt=prompt, funnel=funnel, completion=completion)
+                self.store.complete_recommendation_job(
+                    job_id, user_id, source, [], now=self._now(), notice=notice)
+                return
+            ready, dropped = self._ready_picks(picks, {item["id"]: item for item in candidates})
+            if dropped:
+                LOG.info("Recommendation dropped pick ids user=%s source=%s dropped_ids=%s",
+                         user_id, source, ",".join(dropped))
+            if picks and not ready:
+                self._log_no_picks(user_id, source, reason="stored_dropped", candidates=len(candidates),
+                                   prompt=prompt, funnel=funnel, completion=completion, invalid_ids=dropped)
+                self.store.fail_recommendation_job(
+                    job_id, "invalid_response", user_message(source, "invalid_response"), now=self._now())
+                return
+            self.store.complete_recommendation_job(job_id, user_id, source, ready, now=self._now())
         except asyncio.CancelledError:
             raise
-        except ParseError:
+        except ParseError as exc:
+            LOG.info("Recommendation job failed user=%s source=%s code=invalid_response invalid_ids=%s",
+                     user_id, source, ",".join(exc.invalid_ids))
             self.store.fail_recommendation_job(
                 job_id, "invalid_response", user_message(source, "invalid_response"), now=self._now())
         except LLMError as exc:
+            LOG.info("Recommendation job failed user=%s source=%s code=%s finish_reason=%s",
+                     user_id, source, exc.code, exc.finish_reason or "")
             self.store.fail_recommendation_job(job_id, exc.code, str(exc), now=self._now())
         except CatalogError:
             self.store.fail_recommendation_job(
@@ -198,16 +258,18 @@ class RecommendationService:
 
     async def _candidates(self, user_id, rates, metadata, profile, mood=None):
         mood = mood if isinstance(mood, dict) else normalize_mood(None)
+        funnel = {"catalog": 0, "mood": 0, "narrowed": 0, "resolved": 0, "final": 0, "empty": ""}
         match_ids = genre_ids_for(mood)
         if match_ids:
-            genres = list(match_ids)
+            genres = list(genre_queries_for(mood))
             seeds = seed_title_ids(profile, match_ids)
         else:
             genres = source_genre_ids(profile.get("genre_weights") or {}, limit=4)
             seeds = seed_title_ids(profile)
         searches = mood_searches(mood) if not mood.get("open") else []
         if not genres and not searches and not seeds:
-            return []
+            funnel["empty"] = "no_sources"
+            return [], funnel
         excluded = {str(rate.get("external_anime_id") or "").strip() for rate in rates
                     if isinstance(rate, dict)}
         excluded.discard("")
@@ -216,22 +278,30 @@ class RecommendationService:
         library = set((self.store.recommendation_profile(user_id) or {}).get("excluded_anime365_series_ids") or ())
         raw = []
         if genres or searches:
-            raw = await self.catalog.candidates(genres, searches=searches)
+            raw = list(await self.catalog.candidates(genres, searches=searches))
         if seeds and hasattr(self.catalog, "similar"):
             try:
                 raw = list(raw) + list(await self.catalog.similar(seeds))
             except CatalogError:
                 LOG.info("Similar lookup skipped (user=%s)", user_id)
-        raw = apply_mood(raw, mood)
+        funnel["catalog"] = sum(1 for row in raw if isinstance(row, dict))
+        matched = apply_mood(raw, mood)
+        funnel["mood"] = len(matched)
         narrowed = select_candidates(
-            raw, excluded_shikimori_ids=excluded, excluded_series_ids=library,
+            matched, excluded_shikimori_ids=excluded, excluded_series_ids=library,
             excluded_franchises=franchises, already_recommended_ids=recommended,
             limit=RESOLVE_POOL_LIMIT, require_resolved=False)
+        funnel["narrowed"] = len(narrowed)
         resolved = await resolve_candidates(self.anime, narrowed, anime_url=self.anime_url, store=self.store)
-        return select_candidates(
+        funnel["resolved"] = len(resolved)
+        final = select_candidates(
             resolved, excluded_shikimori_ids=excluded, excluded_series_ids=library,
             excluded_franchises=franchises, already_recommended_ids=recommended,
             limit=self.candidate_limit, require_resolved=True)
+        funnel["final"] = len(final)
+        if not final:
+            funnel["empty"] = "catalog_empty" if funnel["catalog"] == 0 else "filtered_out"
+        return final, funnel
 
     async def _save_continuations(self, user_id, rates, metadata, *, load_related):
         if load_related:
@@ -261,13 +331,85 @@ class RecommendationService:
             items.append(item)
         self.store.replace_recommendation_continuations(user_id, items, now=self._now())
 
-    async def _complete(self, job_id, client, prompt, *, retry=False):
+    async def _complete(self, job_id, client, prompt, *, retry=False, source):
         if retry:
             if not self.store.mark_recommendation_retry(job_id):
                 raise ParseError("retry already used")
         elif not self.store.mark_recommendation_api_called(job_id):
-            raise LLMError("interrupted", user_message(client.source, "interrupted"))
-        return await client.complete(SYSTEM_PROMPT, prompt)
+            raise LLMError("interrupted", user_message(source, "interrupted"))
+        limit = RETRY_MAX_COMPLETION_TOKENS if retry else None
+        return await client.complete(SYSTEM_PROMPT, prompt, max_completion_tokens=limit)
+
+    async def _ask(self, job_id, client, prompt, candidate_ids, *, retry, source):
+        completion = as_completion(await self._complete(job_id, client, prompt, retry=retry, source=source))
+        if completion.refusal:
+            raise LLMError("refusal", user_message(source, "refusal"),
+                           finish_reason=completion.finish_reason)
+        if not completion.content.strip():
+            code = "truncated" if is_truncated(completion.finish_reason) else "invalid_response"
+            raise LLMError(code, user_message(source, code), finish_reason=completion.finish_reason)
+        try:
+            picks = parse_picks(completion.content, candidate_ids)
+        except ParseError as exc:
+            raise _PickAttemptError("invalid", completion, exc.invalid_ids) from exc
+        if not picks and is_truncated(completion.finish_reason):
+            raise _PickAttemptError("truncated", completion)
+        return picks, completion
+
+    async def _request_picks(self, job_id, client, prompt, candidate_ids, *, user_id, source, funnel):
+        """Call the model once, and once more after a bad or truncated reply."""
+        for retry in (False, True):
+            try:
+                return await self._ask(job_id, client, prompt, candidate_ids, retry=retry, source=source)
+            except LLMError as exc:
+                if exc.code != "truncated" or retry:
+                    raise
+                self._log_no_picks(user_id, source, reason="truncated",
+                                   candidates=len(candidate_ids), prompt=prompt, funnel=funnel,
+                                   completion=Completion("", finish_reason=exc.finish_reason))
+            except _PickAttemptError as exc:
+                if retry:
+                    raise
+                self._log_no_picks(user_id, source, reason=exc.reason,
+                                   candidates=len(candidate_ids), prompt=prompt, funnel=funnel,
+                                   completion=exc.completion, invalid_ids=exc.invalid_ids)
+        raise ParseError("retry already used")
+
+    def _fail_unusable(self, job_id, user_id, source, exc, prompt, candidates, funnel):
+        code = "truncated" if exc.reason == "truncated" else "invalid_response"
+        self._log_no_picks(user_id, source, reason=exc.reason, candidates=len(candidates),
+                           prompt=prompt, funnel=funnel, completion=exc.completion,
+                           invalid_ids=exc.invalid_ids)
+        self.store.fail_recommendation_job(job_id, code, user_message(source, code), now=self._now())
+
+    @staticmethod
+    def _ready_picks(picks, by_id):
+        ready, dropped = [], []
+        for pick in picks:
+            item = by_id.get(pick["id"])
+            title = str((item or {}).get("title") or "").strip()
+            if not item or not title or not item.get("anime365_series_id"):
+                dropped.append(pick["id"])
+                continue
+            ready.append({**item, "reason": pick["reason"]})
+        return ready, dropped
+
+    def _log_no_picks(self, user_id, source, *, reason, candidates, prompt, funnel, completion,
+                      invalid_ids=()):
+        """Info line for a zero-pick outcome. Never includes the prompt or the reply text."""
+        prompt_chars = len(prompt or "")
+        LOG.info(
+            "Recommendation returned no picks user=%s source=%s reason=%s candidates=%s "
+            "prompt_chars=%s approx_tokens=%s finish_reason=%s refusal=%s "
+            "completion_tokens=%s reasoning_tokens=%s invalid_ids=%s "
+            "catalog=%s after_mood=%s narrowed=%s resolved=%s",
+            user_id, source, reason, candidates, prompt_chars, prompt_chars // 4,
+            completion.finish_reason or "", bool(completion.refusal),
+            "" if completion.completion_tokens is None else completion.completion_tokens,
+            "" if completion.reasoning_tokens is None else completion.reasoning_tokens,
+            ",".join(str(value) for value in invalid_ids if str(value).isdigit()),
+            funnel.get("catalog", 0), funnel.get("mood", 0), funnel.get("narrowed", 0),
+            funnel.get("resolved", 0))
 
     @staticmethod
     def _source(source):

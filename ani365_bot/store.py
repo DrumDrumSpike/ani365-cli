@@ -8,7 +8,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 
 HENTAI_SERIES_OFFSET = 1_000_000_000_000
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 
 class StateError(ValueError):
@@ -168,6 +168,11 @@ class Store:
             with self.db:
                 self._create_v18()
                 self.db.execute("PRAGMA user_version = 18")
+            version = 18
+        if version < 19:
+            with self.db:
+                self._create_v19()
+                self.db.execute("PRAGMA user_version = 19")
 
     def seasonal_snapshot(self):
         row = self.db.execute("SELECT payload FROM seasonal_catalog WHERE id=1").fetchone()
@@ -637,6 +642,15 @@ class Store:
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(recommendation_continuations)")}
         if "caption" not in columns:
             self.db.execute("ALTER TABLE recommendation_continuations ADD COLUMN caption TEXT NOT NULL DEFAULT ''")
+
+    def _create_v19(self):
+        """Explain a finished pick that contains no titles."""
+        tables = {row[0] for row in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "recommendation_picks" not in tables:
+            return
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(recommendation_picks)")}
+        if "notice" not in columns:
+            self.db.execute("ALTER TABLE recommendation_picks ADD COLUMN notice TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def _now(value):
@@ -1532,6 +1546,7 @@ class Store:
                 "created_at": float(row[4]), "pair_rating": row[5],
                 "pair_skipped": bool(row[6]), "feedback_at": row[7],
                 "mood_label": row[8] or "",
+                "notice": row[9] or "",
                 "items": items.get(int(row[0]), [])}
         return pick
 
@@ -1539,11 +1554,12 @@ class Store:
         items = self._pick_items([int(row[0]) for row in rows])
         return [self._pick(row, items) for row in rows]
 
-    def complete_recommendation_job(self, job_id, user_id, source, items, *, now=None):
+    def complete_recommendation_job(self, job_id, user_id, source, items, *, now=None, notice=None):
         """Store the new pick and mark the job ready in one transaction."""
         user_id = self._positive_id(user_id, "user_id")
         source = self._recommendation_source(source)
         moment = self._now(now)
+        notice = " ".join(str(notice or "").split())[:400]
         values, seen = [], set()
         for item in items or ():
             try:
@@ -1581,9 +1597,9 @@ class Store:
                 "SELECT mood_label FROM recommendation_jobs WHERE id=?", (int(job_id),)).fetchone()
             cursor = self.db.execute("""
                 INSERT INTO recommendation_picks(
-                    user_id, source, job_id, created_at, pair_skipped, mood_label
-                ) VALUES (?, ?, ?, ?, 0, ?)
-            """, (user_id, source, int(job_id), moment, (mood_row[0] if mood_row else "") or ""))
+                    user_id, source, job_id, created_at, pair_skipped, mood_label, notice
+                ) VALUES (?, ?, ?, ?, 0, ?, ?)
+            """, (user_id, source, int(job_id), moment, (mood_row[0] if mood_row else "") or "", notice))
             pick_id = int(cursor.lastrowid)
             self.db.executemany("""
                 INSERT INTO recommendation_pick_items(
@@ -1602,7 +1618,7 @@ class Store:
         user_id = self._positive_id(user_id, "user_id")
         row = self.db.execute("""
             SELECT id, user_id, source, job_id, created_at, pair_rating, pair_skipped, feedback_at,
-                   mood_label
+                   mood_label, notice
             FROM recommendation_picks WHERE id=? AND user_id=?
         """, (int(pick_id), user_id)).fetchone()
         if not row:
@@ -1614,7 +1630,7 @@ class Store:
         source = self._recommendation_source(source)
         row = self.db.execute("""
             SELECT id, user_id, source, job_id, created_at, pair_rating, pair_skipped, feedback_at,
-                   mood_label
+                   mood_label, notice
             FROM recommendation_picks WHERE user_id=? AND source=?
             ORDER BY created_at DESC, id DESC LIMIT 1
         """, (user_id, source)).fetchone()
@@ -1633,7 +1649,7 @@ class Store:
             params.append(self._recommendation_source(source))
         rows = self.db.execute(f"""
             SELECT id, user_id, source, job_id, created_at, pair_rating, pair_skipped, feedback_at,
-                   mood_label
+                   mood_label, notice
             FROM recommendation_picks WHERE {where}
             ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?
         """, [*params, limit, offset]).fetchall()
@@ -1655,7 +1671,7 @@ class Store:
         limit = max(1, min(20, int(limit)))
         rows = self.db.execute("""
             SELECT id, user_id, source, job_id, created_at, pair_rating, pair_skipped, feedback_at,
-                   mood_label
+                   mood_label, notice
             FROM recommendation_picks
             WHERE user_id=? AND (pair_rating IS NOT NULL OR pair_skipped=1
                                  OR id IN (SELECT pick_id FROM recommendation_pick_items WHERE interested=1))
