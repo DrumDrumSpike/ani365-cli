@@ -337,6 +337,14 @@ class ShikimoriStatusRequest(BaseModel):
     status: str = Field(pattern="^(planned|watching|rewatching|completed|on_hold|dropped)$")
 
 
+class ShikimoriListRequest(BaseModel):
+    status: str | None = Field(default=None, pattern="^(planned|watching|rewatching|completed|on_hold|dropped)$")
+    score: int | None = Field(default=None, ge=0, le=10)
+    episodes: int | None = Field(default=None, ge=0, le=5000)
+    remove: bool = False
+    mark_all_watched: bool = False
+
+
 class RecommendationFeedbackRequest(BaseModel):
     pick_id: int = Field(gt=0)
     pair_rating: int | None = Field(default=None, ge=1, le=10)
@@ -913,9 +921,14 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
             account = store.external_account(user_id, "shikimori")
             if not rate or not account or not account["sync_enabled"]:
                 return
-            update_progress = watched > rate["episodes"]
+            # Playback may only raise the episode count. A status the person set
+            # on the title card (completed, dropped, on hold, planned, rewatching)
+            # is never moved back to watching. Auto-complete can still mark a
+            # title completed when its last episode finishes.
+            update_progress = watched > int(rate["episodes"] or 0)
+            manual_status = rate.get("status") in {"completed", "dropped", "on_hold", "planned", "rewatching"}
             update_status = bool(series_complete and account["auto_complete"]
-                                 and rate.get("status") != "completed")
+                                 and rate.get("status") == "watching" and not manual_status)
             if not update_progress and not update_status:
                 return
             account = await shikimori_account(user_id)
@@ -1662,6 +1675,99 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
         store.update_external_rate_status(user_id, "shikimori", rate["external_rate_id"], payload.status)
         return {"status": payload.status}
 
+    def _shikimori_failure(exc):
+        code = getattr(exc, "code", "")
+        status = 401 if code == "unauthorized" else 429 if code == "rate_limited" else 422 if code == "invalid" else 502
+        raise HTTPException(status, str(exc)) from None
+
+    async def _series_episode_total(series_id):
+        try:
+            source, _token, upstream_series_id, _provider = source_for_series(series_id)
+            rows = await source.episodes(upstream_series_id)
+        except APIError as exc:
+            _api_error(exc)
+        return len([row for row in rows if str(row.get("id", "")).isdigit()])
+
+    def _list_payload(user_id, series_id, total):
+        connected = store.external_account_status(user_id, "shikimori")["connected"]
+        rate = store.external_rate_for_series(user_id, "shikimori", series_id)
+        return {"connected": connected, "linked": bool(rate),
+                "status": None if not rate else rate["status"],
+                "score": None if not rate else rate["score"],
+                "episodes": 0 if not rate else int(rate["episodes"] or 0),
+                "total": int(total or 0)}
+
+    @app.patch("/api/library/{series_id}/shikimori-list")
+    async def update_shikimori_list(series_id: int, payload: ShikimoriListRequest,
+                                    user_id=Depends(authenticated_user)):
+        """Create, update, or remove the Shikimori list row for this library title.
+
+        The Shikimori write happens first. The local row changes only after it
+        succeeds, so a network or token error leaves the previous list intact.
+        """
+        require_shikimori_series(series_id)
+        if not store.has_watchlist(user_id, series_id):
+            raise HTTPException(404, "Anime is not in your library.")
+        if not store.external_account_status(user_id, "shikimori")["connected"]:
+            raise HTTPException(409, "Сначала подключите Shikimori в настройках.")
+        if not any((payload.status, payload.score is not None, payload.episodes is not None,
+                    payload.remove, payload.mark_all_watched)):
+            raise HTTPException(422, "Нечего сохранять.")
+        total = await _series_episode_total(series_id)
+        episodes = payload.episodes
+        status = payload.status
+        if payload.mark_all_watched:
+            if total <= 0:
+                raise HTTPException(422, "Неизвестно, сколько серий у этого тайтла.")
+            episodes = total
+            status = "completed"
+        if episodes is not None and total > 0 and episodes > total:
+            raise HTTPException(422, f"У этого тайтла не больше {total} серий.")
+        rate = store.external_rate_for_series(user_id, "shikimori", series_id)
+        account = await shikimori_account(user_id)
+        try:
+            if payload.remove:
+                if not rate:
+                    return _list_payload(user_id, series_id, total)
+                await app.state.shikimori.delete_user_rate(account["access_token"], rate["external_rate_id"])
+                store.delete_external_user_rate(user_id, "shikimori", rate["external_rate_id"])
+                return _list_payload(user_id, series_id, total)
+            if rate is None:
+                target_id = store.external_ids_for_series("shikimori", [series_id]).get(series_id)
+                if not target_id:
+                    raise HTTPException(409, "Сначала привяжите этот тайтл к Shikimori.")
+                created = await app.state.shikimori.create_user_rate(
+                    account["access_token"], account["external_user_id"], target_id,
+                    status=status or "planned", episodes=episodes or 0,
+                    score=0 if payload.score is None else payload.score)
+                watch = store.get_watchlist(user_id, series_id)
+                store.import_external_rates(user_id, "shikimori", [{
+                    "external_rate_id": str(created["id"]),
+                    "external_anime_id": str(target_id),
+                    "status": status or "planned",
+                    "episodes": episodes or 0,
+                    "score": None if not payload.score else payload.score,
+                    "title": (watch or {}).get("title") or "Без названия",
+                }])
+                store.link_external_user_rate(user_id, "shikimori", str(created["id"]), series_id)
+                return _list_payload(user_id, series_id, total)
+            values = {}
+            if status is not None:
+                values["status"] = status
+            if episodes is not None:
+                values["episodes"] = episodes
+            if payload.score is not None:
+                values["score"] = payload.score
+            if values:
+                await app.state.shikimori.update_user_rate(account["access_token"], rate["external_rate_id"], **values)
+            store.apply_manual_rate(
+                user_id, "shikimori", rate["external_rate_id"], status=status, episodes=episodes,
+                score=None if payload.score in (None, 0) else payload.score,
+                clear_score=payload.score == 0)
+        except ShikimoriError as exc:
+            _shikimori_failure(exc)
+        return _list_payload(user_id, series_id, total)
+
     @app.get("/api/library/{series_id}/shikimori-rates")
     async def shikimori_rates_for_library_item(series_id: int, query: str = Query(default="", max_length=200),
                                                 user_id=Depends(authenticated_user)):
@@ -1795,8 +1901,9 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
             _api_error(exc)
         progress = store.playback_progress(user_id, series_id)
         watched_id, watched_number = item.get("last_watched_episode_id"), item.get("last_watched_episode_number")
-        return {"item": item, "playback": progress,
-                "episodes": [_episode_payload(row, watched_id, watched_number) for row in episodes]}
+        episode_rows = [_episode_payload(row, watched_id, watched_number) for row in episodes]
+        return {"item": item, "playback": progress, "episodes": episode_rows,
+                "list": _list_payload(user_id, series_id, len(episode_rows))}
 
     @app.get("/api/series/{series_id}/episodes")
     async def episodes(series_id: int, user_id=Depends(authenticated_user)):

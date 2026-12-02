@@ -12,6 +12,7 @@ from pathlib import Path
 
 from ..config import ConfigError
 from ..recommendations.llm import LLMError, user_message
+from ..shikimori import ShikimoriError
 
 
 _FIXTURE = Path(__file__).with_name("fixtures") / "recommendations.json"
@@ -261,6 +262,37 @@ class FixtureShikimori:
     async def seasonal_animes(self, season):
         del season
         return []
+
+    def _rate(self, rate_id):
+        return next((row for row in self.bundle["rates"] if str(row.get("id")) == str(rate_id)), None)
+
+    async def update_user_rate(self, access_token, rate_id, *, episodes=None, status=None, score=None):
+        del access_token
+        rate = self._rate(rate_id)
+        if rate is None:
+            raise ShikimoriError("Запись списка не найдена.")
+        if episodes is not None:
+            rate["episodes"] = max(0, int(episodes))
+        if status is not None:
+            rate["status"] = str(status)
+        if score is not None:
+            rate["score"] = int(score)
+        return dict(rate)
+
+    async def create_user_rate(self, access_token, user_id, target_id, *, status, episodes=0, score=0):
+        del access_token, user_id
+        new_id = str(max((int(row["id"]) for row in self.bundle["rates"] if str(row.get("id") or "").isdigit()), default=0) + 1)
+        rate = {"id": new_id, "target_id": str(target_id), "status": str(status),
+                "episodes": max(0, int(episodes)), "score": int(score or 0), "title": ""}
+        card = self.bundle["cards"].get(str(target_id))
+        if card:
+            rate["title"] = card.get("title") or ""
+        self.bundle["rates"].append(rate)
+        return dict(rate)
+
+    async def delete_user_rate(self, access_token, rate_id):
+        del access_token
+        self.bundle["rates"][:] = [row for row in self.bundle["rates"] if str(row.get("id")) != str(rate_id)]
 
     async def refresh(self, refresh_token):
         del refresh_token
