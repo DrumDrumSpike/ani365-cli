@@ -720,6 +720,45 @@ variants/720.m3u8?signature=private
         self.assertEqual(created.json()["episodes"], 2)
         self.assertTrue(created.json()["linked"])
 
+    def test_opening_the_list_editor_refreshes_one_shikimori_rate(self):
+        self.store.add_watchlist(42, 55, "Edgerunners")
+        self.store.save_external_account(42, "shikimori", "access", "refresh", time.time() + 3600, "123")
+        self.store.import_external_rates(42, "shikimori", [{
+            "external_rate_id": "50", "external_anime_id": "700", "status": "watching",
+            "episodes": 3, "score": 6, "title": "Edgerunners",
+        }])
+        self.store.link_external_user_rate(42, "shikimori", "50", 55)
+        shikimori = type("Shikimori", (), {})()
+        shikimori.get_user_rate = AsyncMock(return_value={
+            "id": 50, "status": "completed", "episodes": 10, "score": 9,
+        })
+        self.app.state.shikimori = shikimori
+        fresh = self.client.get("/api/library/55/shikimori-list", headers=self.headers(42))
+        self.assertEqual(fresh.status_code, 200)
+        self.assertEqual(fresh.json()["status"], "completed")
+        self.assertEqual(fresh.json()["score"], 9)
+        self.assertEqual(fresh.json()["episodes"], 10)
+        self.assertFalse(fresh.json()["stale"])
+        self.assertEqual(self.store.external_user_rate(42, "shikimori", "50")["score"], 9)
+        self.assertEqual(shikimori.get_user_rate.await_count, 1)
+        again = self.client.get("/api/library/55/shikimori-list", headers=self.headers(42))
+        self.assertEqual(again.json()["score"], 9)
+        self.assertEqual(shikimori.get_user_rate.await_count, 1)
+        self.app.state.shikimori_list_cache.clear()
+        shikimori.get_user_rate.side_effect = ShikimoriError(
+            "Shikimori ограничил частоту запросов. Подождите и повторите.", "rate_limited")
+        stale = self.client.get("/api/library/55/shikimori-list", headers=self.headers(42))
+        self.assertEqual(stale.status_code, 200)
+        self.assertTrue(stale.json()["stale"])
+        self.assertEqual(stale.json()["score"], 9)
+        self.app.state.shikimori_list_cache.clear()
+        shikimori.get_user_rate.side_effect = ShikimoriError("Запись списка Shikimori не найдена.", "missing")
+        gone = self.client.get("/api/library/55/shikimori-list", headers=self.headers(42))
+        self.assertFalse(gone.json()["linked"])
+        self.assertFalse(gone.json()["stale"])
+        self.assertIsNone(self.store.external_rate_for_series(42, "shikimori", 55))
+        self.assertTrue(self.store.has_watchlist(42, 55))
+
     def test_auto_complete_marks_only_the_last_episode_completed_in_shikimori(self):
         self.store.add_watchlist(42, 55, "Title")
         self.store.save_external_account(42, "shikimori", "access", "refresh", time.time() + 3600, "123")

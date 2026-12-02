@@ -647,6 +647,9 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
     app.state.seasonal = SeasonalCatalog(store, app.state.shikimori, anime)
     app.state.seasonal_task = None
     app.state.shikimori_metadata_refresh_after = {}
+    # One live list read per title. Reopening the card inside this window
+    # reuses SQLite instead of another Shikimori call (5 rps / 90 rpm).
+    app.state.shikimori_list_cache = {}
     app.state.mal_metadata_refresh_after = {}
     app.state.mal_discovery_refresh_after = {}
     app.state.mal_discovery_tasks = {}
@@ -1688,14 +1691,87 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
             _api_error(exc)
         return len([row for row in rows if str(row.get("id", "")).isdigit()])
 
-    def _list_payload(user_id, series_id, total):
+    LIST_REFRESH_SECONDS = 45
+    LIST_STALE_SECONDS = 30
+
+    def _list_payload(user_id, series_id, total, *, stale=False):
         connected = store.external_account_status(user_id, "shikimori")["connected"]
         rate = store.external_rate_for_series(user_id, "shikimori", series_id)
         return {"connected": connected, "linked": bool(rate),
                 "status": None if not rate else rate["status"],
                 "score": None if not rate else rate["score"],
                 "episodes": 0 if not rate else int(rate["episodes"] or 0),
-                "total": int(total or 0)}
+                "total": int(total or 0), "stale": bool(stale)}
+
+    def _remember_list_read(user_id, series_id, *, stale, seconds):
+        app.state.shikimori_list_cache[(int(user_id), int(series_id))] = {
+            "until": time.time() + seconds, "stale": bool(stale),
+        }
+
+    def _cached_list_read(user_id, series_id):
+        entry = app.state.shikimori_list_cache.get((int(user_id), int(series_id)))
+        if not entry or entry["until"] <= time.time():
+            return None
+        return entry
+
+    async def _refresh_shikimori_list(user_id, series_id, total):
+        """Refresh one list row. Failures keep the local copy and stay quiet."""
+        if not store.external_account_status(user_id, "shikimori")["connected"]:
+            return _list_payload(user_id, series_id, total)
+        rate = store.external_rate_for_series(user_id, "shikimori", series_id)
+        if not rate:
+            return _list_payload(user_id, series_id, total)
+        cached = _cached_list_read(user_id, series_id)
+        if cached:
+            return _list_payload(user_id, series_id, total, stale=cached["stale"])
+        try:
+            app.state.limiter.check(user_id, "shikimori-list", 60)
+        except HTTPException:
+            _remember_list_read(user_id, series_id, stale=True, seconds=LIST_STALE_SECONDS)
+            return _list_payload(user_id, series_id, total, stale=True)
+        try:
+            account = await shikimori_account(user_id)
+            remote = await app.state.shikimori.get_user_rate(account["access_token"], rate["external_rate_id"])
+        except HTTPException:
+            _remember_list_read(user_id, series_id, stale=True, seconds=LIST_STALE_SECONDS)
+            return _list_payload(user_id, series_id, total, stale=True)
+        except ShikimoriError as exc:
+            if getattr(exc, "code", "") == "missing":
+                store.delete_external_user_rate(user_id, "shikimori", rate["external_rate_id"])
+                app.state.shikimori_list_cache.pop((int(user_id), int(series_id)), None)
+                return _list_payload(user_id, series_id, total)
+            LOG.info("Shikimori list refresh kept the local copy (user=%s series=%s code=%s)",
+                     user_id, series_id, getattr(exc, "code", "unavailable"))
+            _remember_list_read(user_id, series_id, stale=True, seconds=LIST_STALE_SECONDS)
+            return _list_payload(user_id, series_id, total, stale=True)
+        status = str(remote.get("status") or "")
+        if status not in SHIKIMORI_STATUSES:
+            _remember_list_read(user_id, series_id, stale=True, seconds=LIST_STALE_SECONDS)
+            return _list_payload(user_id, series_id, total, stale=True)
+        try:
+            episodes = max(0, int(remote.get("episodes") or 0))
+            score = int(remote.get("score") or 0)
+        except (TypeError, ValueError):
+            _remember_list_read(user_id, series_id, stale=True, seconds=LIST_STALE_SECONDS)
+            return _list_payload(user_id, series_id, total, stale=True)
+        store.apply_manual_rate(
+            user_id, "shikimori", rate["external_rate_id"], status=status, episodes=episodes,
+            score=None if score == 0 else score, clear_score=score == 0)
+        _remember_list_read(user_id, series_id, stale=False, seconds=LIST_REFRESH_SECONDS)
+        return _list_payload(user_id, series_id, total)
+
+    @app.get("/api/library/{series_id}/shikimori-list")
+    async def read_shikimori_list(series_id: int, user_id=Depends(authenticated_user)):
+        """Refresh one list row from Shikimori, then return it.
+
+        The title card paints the SQLite copy first. This call is one request,
+        cached for under a minute. A rate limit, network error, or expired token
+        returns that copy with ``stale`` set and does not raise.
+        """
+        require_shikimori_series(series_id)
+        if not store.has_watchlist(user_id, series_id):
+            raise HTTPException(404, "Anime is not in your library.")
+        return await _refresh_shikimori_list(user_id, series_id, 0)
 
     @app.patch("/api/library/{series_id}/shikimori-list")
     async def update_shikimori_list(series_id: int, payload: ShikimoriListRequest,
@@ -1731,6 +1807,7 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
                     return _list_payload(user_id, series_id, total)
                 await app.state.shikimori.delete_user_rate(account["access_token"], rate["external_rate_id"])
                 store.delete_external_user_rate(user_id, "shikimori", rate["external_rate_id"])
+                app.state.shikimori_list_cache.pop((int(user_id), int(series_id)), None)
                 return _list_payload(user_id, series_id, total)
             if rate is None:
                 target_id = store.external_ids_for_series("shikimori", [series_id]).get(series_id)
@@ -1750,6 +1827,7 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
                     "title": (watch or {}).get("title") or "Без названия",
                 }])
                 store.link_external_user_rate(user_id, "shikimori", str(created["id"]), series_id)
+                _remember_list_read(user_id, series_id, stale=False, seconds=LIST_REFRESH_SECONDS)
                 return _list_payload(user_id, series_id, total)
             values = {}
             if status is not None:
@@ -1764,6 +1842,7 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
                 user_id, "shikimori", rate["external_rate_id"], status=status, episodes=episodes,
                 score=None if payload.score in (None, 0) else payload.score,
                 clear_score=payload.score == 0)
+            _remember_list_read(user_id, series_id, stale=False, seconds=LIST_REFRESH_SECONDS)
         except ShikimoriError as exc:
             _shikimori_failure(exc)
         return _list_payload(user_id, series_id, total)

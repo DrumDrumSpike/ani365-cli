@@ -290,6 +290,13 @@ class FixtureShikimori:
         self.bundle["rates"].append(rate)
         return dict(rate)
 
+    async def get_user_rate(self, access_token, rate_id):
+        del access_token
+        rate = self._rate(rate_id)
+        if rate is None:
+            raise ShikimoriError("Запись списка Shikimori не найдена.", "missing")
+        return dict(rate)
+
     async def delete_user_rate(self, access_token, rate_id):
         del access_token
         self.bundle["rates"][:] = [row for row in self.bundle["rates"] if str(row.get("id")) != str(rate_id)]

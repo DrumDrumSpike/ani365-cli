@@ -130,6 +130,8 @@ class DevPipelineTests(unittest.TestCase):
     def test_fixture_shikimori_list_edits_stay_in_memory(self):
         bundle = load_recommendations_fixture()
         client = FixtureShikimori(bundle)
+        live = asyncio.run(client.get_user_rate("dev-access", "8"))
+        self.assertEqual(live["status"], "watching")
         updated = asyncio.run(client.update_user_rate("dev-access", "8", status="completed", episodes=10, score=0))
         self.assertEqual(updated["status"], "completed")
         self.assertEqual(updated["episodes"], 10)

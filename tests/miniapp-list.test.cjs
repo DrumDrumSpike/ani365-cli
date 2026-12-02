@@ -132,7 +132,7 @@ function libraryPayload(list) {
   };
 }
 
-async function boot(list, failPatch) {
+async function boot(list, failPatch, refreshList) {
   const doc = {notify() {}};
   const root = new MiniElement('div', doc);
   root.attrs.id = 'app';
@@ -156,6 +156,9 @@ async function boot(list, failPatch) {
       const url = String(input);
       calls.push({url, body: options.body || null, method: options.method || 'GET'});
       if (url === '/api/me') return {ok: true, status: 200, json: async () => ({user_id: 42})};
+      if (url === '/api/library/55/shikimori-list' && (options.method || 'GET') === 'GET') {
+        return {ok: true, status: 200, json: async () => ({...list, ...(refreshList || {}), stale: Boolean((refreshList || {}).stale)})};
+      }
       if (url.startsWith('/api/library/55') && (options.method || 'GET') === 'GET') {
         return {ok: true, status: 200, json: async () => libraryPayload(list)};
       }
@@ -188,6 +191,31 @@ test('unlinked Shikimori disables the list editor and keeps the hint', async () 
   assert.match(root.innerHTML, /Подключите Shikimori в настройках/);
   assert.equal(root.querySelector('[data-list-status="completed"]').disabled, true);
   assert.equal(root.querySelector('#list-all').disabled, true);
+});
+
+test('a live list read replaces the cached score without an error', async () => {
+  const {root} = await boot(
+    {connected: true, linked: true, status: 'watching', score: 8, episodes: 1, total: 2},
+    false,
+    {connected: true, linked: true, status: 'completed', score: 10, episodes: 2, total: 2, stale: false},
+  );
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(root.querySelector('[data-list-score="10"]').classList.contains('selected'), true);
+  assert.equal(root.querySelector('#list-error').textContent, '');
+});
+
+test('a stale list read keeps the editor and only shows a hint', async () => {
+  const {root, calls} = await boot(
+    {connected: true, linked: true, status: 'watching', score: 8, episodes: 1, total: 2},
+    false,
+    {connected: true, linked: true, status: 'watching', score: 8, episodes: 1, total: 2, stale: true},
+  );
+  await new Promise(resolve => setTimeout(resolve, 0));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const staleNode = root.querySelector('#list-stale');
+  assert.ok(staleNode, 'missing stale hint');
+  assert.match(staleNode.textContent, /устаревшими/);
+  assert.equal(root.querySelector('#list-error').textContent, '');
 });
 
 test('a failed list save keeps the editor and shows the error', async () => {

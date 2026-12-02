@@ -253,6 +253,15 @@ class Shikimori:
             raise ShikimoriError("Shikimori не вернул запись списка.")
         return rate
 
+    async def get_user_rate(self, access_token, rate_id):
+        """Read one list row. A 404 means it was removed on Shikimori."""
+        payload = await self._user_rate("GET", f"/v2/user_rates/{int(rate_id)}", access_token, None,
+                                        "Не удалось прочитать список Shikimori.")
+        rate = payload.get("user_rate") if isinstance(payload, dict) and isinstance(payload.get("user_rate"), dict) else payload
+        if not isinstance(rate, dict) or rate.get("id") is None:
+            raise ShikimoriError("Shikimori не вернул запись списка.")
+        return rate
+
     async def delete_user_rate(self, access_token, rate_id):
         """Remove one list row. The caller's local library is left untouched."""
         await self._user_rate("DELETE", f"/v2/user_rates/{int(rate_id)}", access_token, None,
@@ -270,6 +279,8 @@ class Shikimori:
             raise ShikimoriError("Нет связи с Shikimori. Изменение не сохранено.") from None
         if response.status_code == 401:
             raise ShikimoriError("Сессия Shikimori истекла. Подключите аккаунт снова.", "unauthorized")
+        if response.status_code == 404 and method == "GET":
+            raise ShikimoriError("Запись списка Shikimori не найдена.", "missing")
         if response.status_code == 429:
             raise ShikimoriError("Shikimori ограничил частоту запросов. Подождите и повторите.", "rate_limited")
         if response.status_code >= 400:
