@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from ani365_bot.config import Config, ConfigError
 from ani365_bot.dev.runner import run_scenarios
 from ani365_bot.recommendations.llm import ChatCompletionsClient
-from ani365_bot.dev.fixtures import FixtureAnime365, FixtureLLM
+from ani365_bot.dev.fixtures import FixtureAnime365, FixtureLLM, FixtureShikimori, load_recommendations_fixture
 from ani365_bot.store import Store
 from ani365_bot.web import create_app
 
@@ -126,6 +126,20 @@ class DevPipelineTests(unittest.TestCase):
         self.assertIsInstance(app.state.recommendations.clients["xai"], ChatCompletionsClient)
         self.assertFalse(app.state.recommendations.clients["openai"].configured())
         self.assertIsInstance(app.state.anime, FixtureAnime365)
+
+    def test_fixture_shikimori_list_edits_stay_in_memory(self):
+        bundle = load_recommendations_fixture()
+        client = FixtureShikimori(bundle)
+        live = asyncio.run(client.get_user_rate("dev-access", "8"))
+        self.assertEqual(live["status"], "watching")
+        updated = asyncio.run(client.update_user_rate("dev-access", "8", status="completed", episodes=10, score=0))
+        self.assertEqual(updated["status"], "completed")
+        self.assertEqual(updated["episodes"], 10)
+        created = asyncio.run(client.create_user_rate("dev-access", "9001", "101", status="planned"))
+        self.assertEqual(created["target_id"], "101")
+        asyncio.run(client.delete_user_rate("dev-access", created["id"]))
+        self.assertIsNone(client._rate(created["id"]))
+        self.assertNotIn("dev-access", json.dumps(bundle["rates"]))
 
     def test_missing_init_data_is_rejected_without_dev_auth(self):
         config = Config("123456:dev-only", 42, data_dir=Path(self.temp.name),

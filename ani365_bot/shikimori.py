@@ -9,6 +9,10 @@ import httpx
 class ShikimoriError(Exception):
     """Fixed safe diagnostic; never includes a response or OAuth code."""
 
+    def __init__(self, message, code="unavailable"):
+        super().__init__(message)
+        self.code = code
+
 
 class Shikimori:
     oauth_base = "https://shikimori.io/oauth"
@@ -211,28 +215,83 @@ class Shikimori:
             raise ShikimoriError("Не удалось получить постеры аниме Shikimori.") from None
         return result
 
-    async def update_user_rate(self, access_token, rate_id, *, episodes=None, status=None):
-        """Update explicitly chosen user-rate fields without exposing tokens."""
+    async def update_user_rate(self, access_token, rate_id, *, episodes=None, status=None, score=None):
+        """Update explicitly chosen user-rate fields without exposing tokens.
+
+        ``score`` of 0 clears the rating. Shikimori stores an unrated title as zero.
+        """
         values = {}
         if episodes is not None:
             values["episodes"] = max(0, int(episodes))
         if status is not None:
             status = str(status)
             if status not in self.user_rate_statuses:
-                raise ShikimoriError("Некорректный статус Shikimori.")
+                raise ShikimoriError("Некорректный статус Shikimori.", "invalid")
             values["status"] = status
+        if score is not None:
+            score = int(score)
+            if score < 0 or score > 10:
+                raise ShikimoriError("Некорректная оценка Shikimori.", "invalid")
+            values["score"] = score
         if not values:
             return
+        await self._user_rate("PATCH", f"/v2/user_rates/{int(rate_id)}", access_token, values,
+                              "Не удалось обновить список Shikimori.")
+
+    async def create_user_rate(self, access_token, user_id, target_id, *, status, episodes=0, score=0):
+        """Create one anime list row for the linked Shikimori user."""
+        status = str(status)
+        if status not in self.user_rate_statuses:
+            raise ShikimoriError("Некорректный статус Shikimori.", "invalid")
+        payload = await self._user_rate(
+            "POST", "/v2/user_rates", access_token, {
+                "user_id": int(user_id), "target_id": int(target_id), "target_type": "Anime",
+                "status": status, "episodes": max(0, int(episodes)), "score": max(0, min(10, int(score or 0))),
+            }, "Не удалось добавить тайтл в список Shikimori.")
+        rate = payload.get("user_rate") if isinstance(payload, dict) and isinstance(payload.get("user_rate"), dict) else payload
+        if not isinstance(rate, dict) or rate.get("id") is None:
+            raise ShikimoriError("Shikimori не вернул запись списка.")
+        return rate
+
+    async def get_user_rate(self, access_token, rate_id):
+        """Read one list row. A 404 means it was removed on Shikimori."""
+        payload = await self._user_rate("GET", f"/v2/user_rates/{int(rate_id)}", access_token, None,
+                                        "Не удалось прочитать список Shikimori.")
+        rate = payload.get("user_rate") if isinstance(payload, dict) and isinstance(payload.get("user_rate"), dict) else payload
+        if not isinstance(rate, dict) or rate.get("id") is None:
+            raise ShikimoriError("Shikimori не вернул запись списка.")
+        return rate
+
+    async def delete_user_rate(self, access_token, rate_id):
+        """Remove one list row. The caller's local library is left untouched."""
+        await self._user_rate("DELETE", f"/v2/user_rates/{int(rate_id)}", access_token, None,
+                              "Не удалось убрать тайтл из списка Shikimori.")
+
+    async def _user_rate(self, method, path, access_token, values, failure):
         try:
             async with httpx.AsyncClient(timeout=20) as client:
-                response = await client.patch(self.api_base + f"/v2/user_rates/{int(rate_id)}",
-                                              json={"user_rate": values}, headers={
-                                                  "User-Agent": self.app_name,
-                                                  "Authorization": f"Bearer {access_token}",
-                                                  "Accept": "application/json"})
-                response.raise_for_status()
+                response = await client.request(method, self.api_base + path,
+                                                json=None if values is None else {"user_rate": values},
+                                                headers={"User-Agent": self.app_name,
+                                                         "Authorization": f"Bearer {access_token}",
+                                                         "Accept": "application/json"})
         except (httpx.HTTPError, TypeError, ValueError):
-            raise ShikimoriError("Не удалось обновить прогресс Shikimori.") from None
+            raise ShikimoriError("Нет связи с Shikimori. Изменение не сохранено.") from None
+        if response.status_code == 401:
+            raise ShikimoriError("Сессия Shikimori истекла. Подключите аккаунт снова.", "unauthorized")
+        if response.status_code == 404 and method == "GET":
+            raise ShikimoriError("Запись списка Shikimori не найдена.", "missing")
+        if response.status_code == 429:
+            raise ShikimoriError("Shikimori ограничил частоту запросов. Подождите и повторите.", "rate_limited")
+        if response.status_code >= 400:
+            raise ShikimoriError(failure)
+        if response.status_code == 204 or not response.content:
+            return {}
+        try:
+            payload = response.json()
+        except ValueError:
+            return {}
+        return payload if isinstance(payload, dict) else {}
 
     @staticmethod
     def expires_at(payload):

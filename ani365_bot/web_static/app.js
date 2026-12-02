@@ -791,13 +791,22 @@
       return `<button class="ep-row" type="button" data-episode="${ep.id}"><span class="ep-thumb">${poster}${bar}</span><span class="grow"><span class="t-h3" style="font-size:15px;display:block">Серия ${esc(shortNumber(ep.number))}</span><span class="t-small" style="font-size:12.5px;display:block">${sub}</span></span>${mark}</button>`;
     }).join('');
     const noteMenu = [['', 'Выключены'], ['any', 'Любая новая серия'], ['subtitles', 'Русские субтитры'], ['voice', 'Русская озвучка']].map(([value, label]) => `<button type="button" data-note="${value}">${label}</button>`).join('');
+    const list = data.list || {};
+    const listOff = list.connected ? '' : 'disabled';
+    const listStatuses = [['planned','Запланировано'],['watching','Смотрю'],['rewatching','Пересматриваю'],['completed','Просмотрено'],['on_hold','Отложено'],['dropped','Брошено']].map(([value, label]) => `<button type="button" class="chip${list.status === value ? ' selected' : ''}" data-list-status="${value}" ${listOff}>${label}</button>`).join('');
+    const listScores = [1,2,3,4,5,6,7,8,9,10].map(score => `<button type="button" class="chip${Number(list.score) === score ? ' selected' : ''}" data-list-score="${score}" ${listOff}>${score}</button>`).join('');
+    const listTotal = Number(list.total) || episodes.length;
+    const listCount = Number(list.episodes) || 0;
+    const listEditor = `<div class="section-label" style="margin-top:18px">Список Shikimori</div><div class="group" id="list-editor" style="${list.connected ? '' : 'opacity:.6'}"><div class="row" style="flex-wrap:wrap;gap:8px">${listStatuses}<button type="button" class="chip" id="list-remove" ${listOff}>Убрать из списка</button></div><div class="row" style="flex-wrap:wrap;gap:8px">${listScores}<button type="button" class="chip" id="list-clear-score" ${listOff}>Без оценки</button></div><div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="chip" id="list-dec" ${listOff}>−</button><span class="t-h3" id="list-episodes">${esc(listCount)}${listTotal ? ' / ' + esc(listTotal) : ''}</span><button type="button" class="chip" id="list-inc" ${listOff}>+</button><button type="button" class="chip" id="list-all" ${listOff}>Отметить всё просмотренным</button></div>${list.connected ? '' : '<p class="t-small" style="padding:0 16px 8px">Подключите Shikimori в настройках, чтобы менять список.</p>'}<p class="t-small" id="list-stale" style="padding:0 16px 4px"></p><p class="t-small" id="list-error" style="color:var(--accent);padding:0 16px 12px"></p></div>`;
     const statusMenu = item.shikimori_status ? [['planned','Запланировано'],['watching','Смотрю'],['rewatching','Пересматриваю'],['completed','Просмотрено'],['on_hold','Отложено'],['dropped','Брошено']].map(([value, label]) => `<button type="button" data-status-set="${value}">${label}</button>`).join('') : '<button type="button" id="choose-shikimori">Привязать Shikimori</button>';
     const more = `<button type="button" id="remove-series">Удалить из списка</button>${item.provider === 'hentai365' ? '' : '<button type="button" id="batch-download">Скачать серии</button><button type="button" id="choose-shikimori">Привязать Shikimori</button>'}${item.shikimori_status ? '<button type="button" id="refresh-shikimori">Обновить обложку</button>' : ''}`;
     const bg = item.poster_url ? `<div class="title-bg"><img src="${esc(item.poster_url)}" alt=""></div>` : '';
-    return `<div class="title-hero">${bg}<div class="hdr" style="padding-left:0;padding-right:0"><button class="icon-btn back" type="button" aria-label="Назад">${icon('back', 20)}</button><div class="hdr-actions"><details class="more-pop"><summary class="icon-btn" aria-label="Уведомления">${icon('bell', 18)}</summary><div class="more-pop__menu">${noteMenu}</div></details><details class="more-pop"><summary class="icon-btn" aria-label="Ещё">${icon('more', 18)}</summary><div class="more-pop__menu">${more}</div></details></div></div><div class="title-main">${item.poster_url ? `<img src="${esc(item.poster_url)}" alt="">` : '<div class="detail-poster"></div>'}<div><div class="t-cap">${esc(statusLabel)}${episodes.length ? ' · ' + watchedCount + ' из ' + episodes.length : ''}</div><h1 class="t-h2" style="font-size:26px;font-weight:700;margin:8px 0">${esc(item.title)}</h1><div class="t-small">${esc(meta)}</div></div></div><div style="margin-top:18px"><button class="btn btn--block" id="play-title" type="button">${icon('play', 18)} ${playLabel}</button><div class="title-actions"><details class="more-pop" style="flex:1"><summary class="chip" style="width:100%;justify-content:center;border-radius:12px;height:42px">${icon('bell', 16)} Уведомления: ${esc(noteLabel)}</summary><div class="more-pop__menu">${noteMenu}</div></details><details class="more-pop"><summary class="chip" style="height:42px;border-radius:12px">${esc(statusLabel)} ▾</summary><div class="more-pop__menu">${statusMenu}</div></details></div><div class="sechead" style="margin-top:18px"><h2 style="font-size:19px">Серии</h2><button class="text-link" id="all-episodes" type="button">${episodes.length ? '1–' + episodes.length : ''}</button></div>${rows}</div></div>`;
+    return `<div class="title-hero">${bg}<div class="hdr" style="padding-left:0;padding-right:0"><button class="icon-btn back" type="button" aria-label="Назад">${icon('back', 20)}</button><div class="hdr-actions"><details class="more-pop"><summary class="icon-btn" aria-label="Уведомления">${icon('bell', 18)}</summary><div class="more-pop__menu">${noteMenu}</div></details><details class="more-pop"><summary class="icon-btn" aria-label="Ещё">${icon('more', 18)}</summary><div class="more-pop__menu">${more}</div></details></div></div><div class="title-main">${item.poster_url ? `<img src="${esc(item.poster_url)}" alt="">` : '<div class="detail-poster"></div>'}<div><div class="t-cap">${esc(statusLabel)}${episodes.length ? ' · ' + watchedCount + ' из ' + episodes.length : ''}</div><h1 class="t-h2" style="font-size:26px;font-weight:700;margin:8px 0">${esc(item.title)}</h1><div class="t-small">${esc(meta)}</div></div></div><div style="margin-top:18px"><button class="btn btn--block" id="play-title" type="button">${icon('play', 18)} ${playLabel}</button><div class="title-actions"><details class="more-pop" style="flex:1"><summary class="chip" style="width:100%;justify-content:center;border-radius:12px;height:42px">${icon('bell', 16)} Уведомления: ${esc(noteLabel)}</summary><div class="more-pop__menu">${noteMenu}</div></details><details class="more-pop"><summary class="chip" style="height:42px;border-radius:12px">${esc(statusLabel)} ▾</summary><div class="more-pop__menu">${statusMenu}</div></details></div>${listEditor}<div class="sechead" style="margin-top:18px"><h2 style="font-size:19px">Серии</h2><button class="text-link" id="all-episodes" type="button">${episodes.length ? '1–' + episodes.length : ''}</button></div>${rows}</div></div>`;
   }
   function bindTitle(data) {
     const seriesId = data.item.series_id;
+    state.listGeneration = (state.listGeneration || 0) + 1;
+    const listGeneration = state.listGeneration;
     useBack();
     const backBtn = root.querySelector('.title-hero .back'); if (backBtn) backBtn.onclick = () => back();
     const play = root.querySelector('#play-title');
@@ -820,10 +829,56 @@
     root.querySelectorAll('[data-note]').forEach(button => button.onclick = async () => { try { await saveNote(button.dataset.note); } catch (error) { fail(error); } });
     root.querySelectorAll('[data-status-set]').forEach(button => button.onclick = async () => {
       try {
-        await api(`/api/library/${seriesId}/shikimori-status`, {method:'PATCH', body:JSON.stringify({status:button.dataset.statusSet})});
+        await api(`/api/library/${seriesId}/shikimori-list`, {method:'PATCH', body:JSON.stringify({status:button.dataset.statusSet})});
         details(seriesId);
       } catch (error) { fail(error); }
     });
+    const listError = message => { const node = root.querySelector('#list-error'); if (node) node.textContent = message || ''; };
+    const saveList = async body => {
+      state.listEdit = true;
+      listError('');
+      try {
+        await api(`/api/library/${seriesId}/shikimori-list`, {method:'PATCH', body:JSON.stringify(body)});
+        await details(seriesId);
+      } catch (error) { listError(error.message); }
+    };
+    const listState = data.list || {};
+    if (listState.connected) {
+      root.querySelectorAll('[data-list-status]').forEach(button => button.onclick = () => saveList({status:button.dataset.listStatus}));
+      root.querySelectorAll('[data-list-score]').forEach(button => button.onclick = () => saveList({score:Number(button.dataset.listScore)}));
+      const clearScore = root.querySelector('#list-clear-score');
+      if (clearScore) clearScore.onclick = () => saveList({score:0});
+      const removeList = root.querySelector('#list-remove');
+      if (removeList) removeList.onclick = () => saveList({remove:true});
+      const total = Number(listState.total) || (data.episodes || []).length;
+      let shown = Number(listState.episodes) || 0;
+      const paintCount = () => { const node = root.querySelector('#list-episodes'); if (node) node.textContent = total ? `${shown} / ${total}` : String(shown); };
+      const paintRemoteList = list => {
+        root.querySelectorAll('[data-list-status]').forEach(button => button.classList.toggle('selected', button.dataset.listStatus === list.status));
+        root.querySelectorAll('[data-list-score]').forEach(button => button.classList.toggle('selected', Number(button.dataset.listScore) === Number(list.score)));
+        shown = Number(list.episodes) || 0;
+        paintCount();
+        const stale = root.querySelector('#list-stale');
+        if (stale) stale.textContent = list.stale ? 'Данные могут быть устаревшими' : '';
+        if (state.selected) state.selected.list = {...(state.selected.list || {}), ...list, total: (state.selected.list || {}).total || list.total};
+      };
+      const changeCount = delta => {
+        const next = Math.max(0, shown + delta);
+        shown = total ? Math.min(total, next) : next;
+        paintCount();
+        return saveList({episodes:shown});
+      };
+      const dec = root.querySelector('#list-dec'); if (dec) dec.onclick = () => changeCount(-1);
+      const inc = root.querySelector('#list-inc'); if (inc) inc.onclick = () => changeCount(1);
+      const all = root.querySelector('#list-all'); if (all) all.onclick = () => saveList({mark_all_watched:true});
+      if (listState.linked) {
+        api(`/api/library/${seriesId}/shikimori-list`).then(fresh => {
+          if (listGeneration !== state.listGeneration || state.listEdit || state.view !== 'details') return;
+          if (!fresh.linked) { details(seriesId); return; }
+          paintRemoteList(fresh);
+        }).catch(() => {});
+      }
+    }
     const remove = root.querySelector('#remove-series');
     if (remove) remove.onclick = async () => { try { await api(`/api/library/${seriesId}`, {method:'DELETE'}); home(); } catch (error) { fail(error); } };
     const batch = root.querySelector('#batch-download'); if (batch) batch.onclick = startBatchDownload;

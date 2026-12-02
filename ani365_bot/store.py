@@ -1030,7 +1030,7 @@ class Store:
         """Return public Shikimori card fields for this user's linked titles only."""
         user_id = self._positive_id(user_id, "user_id")
         rows = self.db.execute("""
-            SELECT rates.anime365_series_id, rates.status, rates.episodes,
+            SELECT rates.anime365_series_id, rates.status, rates.episodes, rates.score,
                    metadata.poster_url, metadata.kind, metadata.aired_on
             FROM external_user_rates AS rates
             LEFT JOIN external_anime_metadata AS metadata
@@ -1039,8 +1039,9 @@ class Store:
               AND rates.anime365_series_id IS NOT NULL
         """, (user_id,)).fetchall()
         return {int(row[0]): {"shikimori_status": row[1], "shikimori_episodes": row[2],
-                               "poster_url": row[3], "shikimori_kind": row[4],
-                               "shikimori_aired_on": row[5]}
+                               "shikimori_score": row[3],
+                               "poster_url": row[4], "shikimori_kind": row[5],
+                               "shikimori_aired_on": row[6]}
                 for row in rows}
 
     def shikimori_rates_missing_metadata(self, user_id, limit=50):
@@ -1278,6 +1279,7 @@ class Store:
         return self._external_rate(row)
 
     def update_external_rate_episodes(self, user_id, provider, rate_id, episodes):
+        """Raise the stored count. Automatic playback must not lower it."""
         user_id = self._positive_id(user_id, "user_id")
         episodes = max(0, int(episodes))
         with self.db:
@@ -1285,6 +1287,42 @@ class Store:
                 UPDATE external_user_rates SET episodes=MAX(episodes, ?)
                 WHERE user_id=? AND provider=? AND external_rate_id=?
             """, (episodes, user_id, str(provider), str(rate_id)))
+
+    def apply_manual_rate(self, user_id, provider, rate_id, *, status=None, episodes=None,
+                          score=None, clear_score=False):
+        """Write a person's list edit exactly, including a lower episode count or a cleared score."""
+        user_id = self._positive_id(user_id, "user_id")
+        rate_id = str(rate_id)
+        assignments, params = [], []
+        if status is not None:
+            assignments.append("status=?")
+            params.append(str(status))
+        if episodes is not None:
+            assignments.append("episodes=?")
+            params.append(max(0, int(episodes)))
+        if clear_score:
+            assignments.append("score=NULL")
+        elif score is not None:
+            assignments.append("score=?")
+            params.append(int(score))
+        if not assignments:
+            return self.external_user_rate(user_id, provider, rate_id)
+        params.extend((user_id, str(provider), rate_id))
+        with self.db:
+            self.db.execute(f"""
+                UPDATE external_user_rates SET {", ".join(assignments)}
+                WHERE user_id=? AND provider=? AND external_rate_id=?
+            """, params)
+        return self.external_user_rate(user_id, provider, rate_id)
+
+    def delete_external_user_rate(self, user_id, provider, rate_id):
+        user_id = self._positive_id(user_id, "user_id")
+        with self.db:
+            cursor = self.db.execute("""
+                DELETE FROM external_user_rates
+                WHERE user_id=? AND provider=? AND external_rate_id=?
+            """, (user_id, str(provider), str(rate_id)))
+        return bool(cursor.rowcount)
 
     def update_external_rate_status(self, user_id, provider, rate_id, status):
         user_id = self._positive_id(user_id, "user_id")
