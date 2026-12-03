@@ -199,6 +199,14 @@ class FixtureAnime365:
             if row:
                 self._by_mal[str(row["myAnimeListId"])] = row
 
+    async def series(self, series_id):
+        try:
+            key = str(int(series_id))
+        except (TypeError, ValueError):
+            return {"id": series_id, "myAnimeListId": None}
+        row = self._by_mal.get(key)
+        return dict(row) if row else {"id": int(series_id), "myAnimeListId": None}
+
     async def series_by_mal_id(self, mal_id):
         try:
             key = str(int(mal_id))
@@ -245,6 +253,22 @@ class FixtureShikimori:
                 "target": {"id": rate["target_id"], "russian": rate.get("title") or ""},
             })
         return rows
+
+    async def search_animes(self, query, limit=5):
+        needle = " ".join(str(query or "").casefold().split())
+        found = []
+        for card in self.bundle["cards"].values():
+            title = str(card.get("title") or "")
+            if needle and needle in title.casefold():
+                year = card.get("year")
+                found.append({
+                    "id": int(card["id"]) if str(card.get("id") or "").isdigit() else card.get("id"),
+                    "russian": title, "name": title,
+                    "aired_on": f"{year}-01-01" if year else None,
+                })
+            if len(found) >= max(1, int(limit)):
+                break
+        return found
 
     async def animes(self, anime_ids):
         found = {}

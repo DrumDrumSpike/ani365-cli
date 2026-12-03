@@ -123,16 +123,16 @@ function parseHTML(html, doc) {
   return roots;
 }
 
-function libraryPayload(list) {
+function libraryPayload(list, episodes) {
   return {
     item: {series_id: 55, title: 'Edgerunners', year: 2022, series_type: 'ONA', provider: 'anime365', shikimori_status: list.status || null},
     playback: null,
-    episodes: [{id: 1, number: '1', watched: true}, {id: 2, number: '2', watched: false}],
+    episodes: episodes || [{id: 1, number: '1', watched: true}, {id: 2, number: '2', watched: false}],
     list,
   };
 }
 
-async function boot(list, failPatch, refreshList) {
+async function boot(list, failPatch, refreshList, episodes) {
   const doc = {notify() {}};
   const root = new MiniElement('div', doc);
   root.attrs.id = 'app';
@@ -160,7 +160,7 @@ async function boot(list, failPatch, refreshList) {
         return {ok: true, status: 200, json: async () => ({...list, ...(refreshList || {}), stale: Boolean((refreshList || {}).stale)})};
       }
       if (url.startsWith('/api/library/55') && (options.method || 'GET') === 'GET') {
-        return {ok: true, status: 200, json: async () => libraryPayload(list)};
+        return {ok: true, status: 200, json: async () => libraryPayload(list, episodes)};
       }
       if (url.includes('/shikimori-list') && failPatch) {
         return {ok: false, status: 401, json: async () => ({detail: 'Сессия Shikimori истекла. Подключите аккаунт снова.'})};
@@ -216,6 +216,29 @@ test('a stale list read keeps the editor and only shows a hint', async () => {
   assert.ok(staleNode, 'missing stale hint');
   assert.match(staleNode.textContent, /устаревшими/);
   assert.equal(root.querySelector('#list-error').textContent, '');
+});
+
+test('a local-only title stays editable and says it is not on Shikimori', async () => {
+  const {root} = await boot({connected: true, linked: false, local_only: true, status: null, score: null, episodes: 0, total: 11});
+  assert.match(root.innerHTML, /Только в боте, нет на Shikimori/);
+  assert.doesNotMatch(root.innerHTML, /Подключите Shikimori в настройках/);
+  assert.equal(root.querySelector('[data-list-status="completed"]').disabled, false);
+  assert.equal(root.querySelector('#list-all').disabled, false);
+});
+
+test('the main button skips a trailer and counts story episodes', async () => {
+  const {root} = await boot(
+    {connected: true, linked: false, local_only: true, status: null, score: null, episodes: 0, total: 1},
+    false,
+    null,
+    [
+      {id: 1, number: 'Трейлер', title: 'Трейлер', type: 'special', watched: false},
+      {id: 2, number: '1', title: '', type: 'ona', watched: false},
+    ],
+  );
+  assert.match(root.querySelector('#play-title').textContent, /Смотреть серию 1/);
+  assert.doesNotMatch(root.querySelector('#play-title').textContent, /Трейлер/);
+  assert.match(root.innerHTML, /0 из 1/);
 });
 
 test('a failed list save keeps the editor and shows the error', async () => {

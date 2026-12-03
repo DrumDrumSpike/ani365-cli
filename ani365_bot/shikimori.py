@@ -88,6 +88,29 @@ class Shikimori:
             raise ShikimoriError("Shikimori вернул неизвестный формат списка.")
         return [row for row in payload if isinstance(row, dict)]
 
+    async def search_animes(self, query, limit=5):
+        """Public title search. Used only when a series has no MAL/Shikimori id."""
+        text = " ".join(str(query or "").split())[:80]
+        if not text:
+            return []
+        limit = max(1, min(8, int(limit)))
+        try:
+            async with httpx.AsyncClient(timeout=20) as client:
+                response = await client.get(self.api_base + "/animes", params={
+                    "search": text, "limit": limit,
+                }, headers={"User-Agent": self.app_name, "Accept": "application/json"})
+        except (httpx.HTTPError, TypeError, ValueError):
+            raise ShikimoriError("Нет связи с Shikimori. Изменение не сохранено.") from None
+        if response.status_code == 429:
+            raise ShikimoriError("Shikimori ограничил частоту запросов. Подождите и повторите.", "rate_limited")
+        if response.status_code >= 400:
+            raise ShikimoriError("Не удалось найти тайтл на Shikimori.")
+        try:
+            payload = response.json()
+        except ValueError:
+            return []
+        return [row for row in payload if isinstance(row, dict)] if isinstance(payload, list) else []
+
     async def animes(self, anime_ids):
         """Read public anime metadata in small, rate-limited ID batches.
 
