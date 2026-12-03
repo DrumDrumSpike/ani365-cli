@@ -267,6 +267,11 @@ function episodePlayer({last = false, missingTranslation = false, missingQuality
     api: async (path, options) => {
       calls.push([path, options?.body && JSON.parse(options.body)]);
       if (path === '/api/play') return {media_url: 'video', proxy_url: 'proxy'};
+      if (path.includes('/continuation')) {
+        if (missingTranslation) return {matched: false, reason: 'Озвучка Studio недоступна для этой серии.'};
+        if (missingQuality) return {matched: false, reason: 'Качество 720p недоступно для этого перевода.'};
+        return {matched: true, translation_id: 200, quality: 720};
+      }
       if (path.includes('/10/translations')) return {groups: groups(100)};
       if (path.includes('/20/translations')) return {groups: missingTranslation ? [] : groups(200)};
       if (path.includes('/qualities')) return {items: missingQuality ? [480] : [720]};
@@ -431,7 +436,7 @@ test('resume falls back to source selection without losing the saved position', 
   assert.equal(h.state.resumeEpisodeId, 10);
 });
 
-for (const [option, destination, id] of [['missingTranslation', 'select', 20], ['missingQuality', 'qualities', 200]]) {
+for (const [option, destination, id] of [['missingTranslation', 'select', 20], ['missingQuality', 'select', 20]]) {
   test(`${option} opens selection`, async () => {
     const h = episodePlayer({[option]: true});
     await h.context.player(720);

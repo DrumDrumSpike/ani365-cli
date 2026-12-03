@@ -10,7 +10,7 @@ from .episodes import is_extra_episode
 
 
 HENTAI_SERIES_OFFSET = 1_000_000_000_000
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 
 class StateError(ValueError):
@@ -175,6 +175,27 @@ class Store:
             with self.db:
                 self._create_v19()
                 self.db.execute("PRAGMA user_version = 19")
+            version = 19
+        if version < 20:
+            with self.db:
+                self._create_v20()
+                self.db.execute("PRAGMA user_version = 20")
+
+    def _create_v20(self):
+        """Remember the studio and quality chosen for a series, not one episode id."""
+        exists = self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='playback_progress'").fetchone()
+        if not exists:
+            return
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(playback_progress)")}
+        if "preference_kind" not in columns:
+            self.db.execute("ALTER TABLE playback_progress ADD COLUMN preference_kind TEXT")
+        if "preference_language" not in columns:
+            self.db.execute("ALTER TABLE playback_progress ADD COLUMN preference_language TEXT")
+        if "preference_studio" not in columns:
+            self.db.execute("ALTER TABLE playback_progress ADD COLUMN preference_studio TEXT")
+        if "preference_quality" not in columns:
+            self.db.execute("ALTER TABLE playback_progress ADD COLUMN preference_quality INTEGER")
 
     def seasonal_snapshot(self):
         row = self.db.execute("SELECT payload FROM seasonal_catalog WHERE id=1").fetchone()
@@ -2021,21 +2042,27 @@ class Store:
         user_id = self._positive_id(user_id, "user_id")
         series_id = self._positive_id(series_id, "series_id")
         row = self.db.execute("""
-            SELECT episode_id, position_seconds, duration_seconds, updated_at, translation_id, quality
+            SELECT episode_id, position_seconds, duration_seconds, updated_at, translation_id, quality,
+                   preference_kind, preference_language, preference_studio, preference_quality
             FROM playback_progress WHERE user_id=? AND series_id=?
         """, (user_id, series_id)).fetchone()
         if row is None:
             return None
         return dict(zip(("episode_id", "position_seconds", "duration_seconds", "updated_at",
-                         "translation_id", "quality"), row))
+                         "translation_id", "quality", "preference_kind", "preference_language",
+                         "preference_studio", "preference_quality"), row))
 
-    def set_playback_choice(self, user_id, series_id, episode_id, translation_id, quality, now=None):
-        """Persist the selected source for this user's current resumable episode."""
+    def set_playback_choice(self, user_id, series_id, episode_id, translation_id, quality, now=None,
+                             *, kind=None, language=None, studio=None):
+        """Persist the selected source for this series, not only this episode id."""
         user_id = self._positive_id(user_id, "user_id")
         series_id = self._positive_id(series_id, "series_id")
         episode_id = self._positive_id(episode_id, "episode_id")
         translation_id = self._positive_id(translation_id, "translation_id")
         quality = self._positive_id(quality, "quality")
+        kind = str(kind or "").strip().lower()[:16] or None
+        language = str(language or "").strip().lower()[:8] or None
+        studio = " ".join(str(studio or "").split())[:180] or None
         timestamp = self._now(now)
         with self.db:
             if not self.has_watchlist(user_id, series_id):
@@ -2043,16 +2070,49 @@ class Store:
             self.db.execute("""
                 INSERT INTO playback_progress(
                     user_id, series_id, episode_id, position_seconds, duration_seconds,
-                    updated_at, translation_id, quality
-                ) VALUES (?, ?, ?, 0, 0, ?, ?, ?)
+                    updated_at, translation_id, quality, preference_kind, preference_language,
+                    preference_studio, preference_quality
+                ) VALUES (?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_id, series_id) DO UPDATE SET
                     position_seconds=CASE WHEN playback_progress.episode_id=excluded.episode_id
                         THEN playback_progress.position_seconds ELSE 0 END,
                     duration_seconds=CASE WHEN playback_progress.episode_id=excluded.episode_id
                         THEN playback_progress.duration_seconds ELSE 0 END,
                     episode_id=excluded.episode_id, updated_at=excluded.updated_at,
-                    translation_id=excluded.translation_id, quality=excluded.quality
-            """, (user_id, series_id, episode_id, timestamp, translation_id, quality))
+                    translation_id=excluded.translation_id, quality=excluded.quality,
+                    preference_kind=COALESCE(excluded.preference_kind, playback_progress.preference_kind),
+                    preference_language=COALESCE(excluded.preference_language, playback_progress.preference_language),
+                    preference_studio=COALESCE(excluded.preference_studio, playback_progress.preference_studio),
+                    preference_quality=COALESCE(excluded.preference_quality, playback_progress.preference_quality)
+            """, (user_id, series_id, episode_id, timestamp, translation_id, quality,
+                  kind, language, studio, quality))
+        return self.playback_progress(user_id, series_id)
+
+    def save_viewing_preference(self, user_id, series_id, *, kind, language, studio, quality,
+                                episode_id=None, translation_id=None, now=None):
+        """Remember a studio and quality without moving the resume point."""
+        user_id = self._positive_id(user_id, "user_id")
+        series_id = self._positive_id(series_id, "series_id")
+        quality = self._positive_id(quality, "quality")
+        kind = str(kind or "").strip().lower()[:16] or None
+        language = str(language or "").strip().lower()[:8] or None
+        studio = " ".join(str(studio or "").split())[:180] or None
+        if not self.has_watchlist(user_id, series_id):
+            return None
+        current = self.playback_progress(user_id, series_id)
+        if current is None:
+            if episode_id is None or translation_id is None:
+                return None
+            return self.set_playback_choice(
+                user_id, series_id, episode_id, translation_id, quality, now,
+                kind=kind, language=language, studio=studio)
+        with self.db:
+            self.db.execute("""
+                UPDATE playback_progress
+                SET preference_kind=?, preference_language=?, preference_studio=?,
+                    preference_quality=?, quality=?, updated_at=?
+                WHERE user_id=? AND series_id=?
+            """, (kind, language, studio, quality, quality, self._now(now), user_id, series_id))
         return self.playback_progress(user_id, series_id)
 
     def record_playback_progress(self, user_id, series_id, episode, position_seconds,
@@ -2092,8 +2152,7 @@ class Store:
                     updated_at=excluded.updated_at,
                     translation_id=CASE WHEN playback_progress.episode_id=excluded.episode_id
                         THEN playback_progress.translation_id ELSE NULL END,
-                    quality=CASE WHEN playback_progress.episode_id=excluded.episode_id
-                        THEN playback_progress.quality ELSE NULL END
+                    quality=COALESCE(playback_progress.quality, excluded.quality)
             """, (user_id, series_id, episode_id, position, duration, timestamp))
             if completed:
                 self.db.execute("""
@@ -2112,7 +2171,8 @@ class Store:
         columns = ", ".join(f"w.{column}" for column in self._WATCHLIST_COLUMNS)
         rows = self.db.execute(f"""
             SELECT {columns}, p.episode_id, p.position_seconds, p.duration_seconds,
-                   p.updated_at, p.translation_id, p.quality
+                   p.updated_at, p.translation_id, p.quality, p.preference_kind,
+                   p.preference_language, p.preference_studio, p.preference_quality
             FROM playback_progress AS p
             JOIN watchlist AS w ON w.user_id=p.user_id AND w.series_id=p.series_id
             WHERE p.user_id=? ORDER BY p.updated_at DESC LIMIT ?
@@ -2122,7 +2182,8 @@ class Store:
             item = self._watchlist_dict(row[:len(self._WATCHLIST_COLUMNS)])
             item["playback"] = dict(zip(
                 ("episode_id", "position_seconds", "duration_seconds", "updated_at",
-                 "translation_id", "quality"),
+                 "translation_id", "quality", "preference_kind", "preference_language",
+                 "preference_studio", "preference_quality"),
                 row[len(self._WATCHLIST_COLUMNS):]))
             result.append(item)
         return result

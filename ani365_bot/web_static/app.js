@@ -222,7 +222,7 @@
           const savedEpisode = episodes.find(item => Number(item.id) === Number(playback?.episode_id) && !item.watched && isStoryEpisode(item));
           if (savedEpisode) return resumeDirect(savedEpisode.id);
           const nextEpisode = storyEpisodes(episodes).find(item => !item.watched);
-          if (nextEpisode) await selectEpisode(nextEpisode.id);
+          if (nextEpisode) await continueWithSaved(nextEpisode.id);
         };
       }
     } catch (error) { fail(error); }
@@ -262,7 +262,7 @@
     const resumeEpisode = episodes.find(item => Number(item.id) === Number(playback?.episode_id) && !item.watched && isStoryEpisode(item));
     if (resumeEpisode) return resumeDirect(resumeEpisode.id);
     const nextEpisode = nextStoryEpisode(episodes);
-    if (nextEpisode) await selectEpisode(nextEpisode.id);
+    if (nextEpisode) await continueWithSaved(nextEpisode.id);
   }
   function bindHomePullToRefresh() {
     if (!root.addEventListener) return;
@@ -832,11 +832,11 @@
       const target = resumeEpisode || nextEpisode;
       if (!target) return;
       if (resumeEpisode && playback?.translation_id && playback?.quality) resumeDirect(resumeEpisode.id);
-      else selectEpisode(target.id);
+      else continueWithSaved(target.id);
     };
     root.querySelectorAll('[data-episode]').forEach(button => button.onclick = () => selectEpisode(Number(button.dataset.episode)));
     const all = root.querySelector('#all-episodes');
-    if (all) all.onclick = () => { const focus = nextStoryEpisode(data.episodes); if (focus) selectEpisode(focus.id); };
+    if (all) all.onclick = () => { const focus = nextStoryEpisode(data.episodes); if (focus) continueWithSaved(focus.id); };
     const saveNote = async mode => {
       await api(`/api/library/${seriesId}/notifications`, {method:'PATCH', body:JSON.stringify({enabled:Boolean(mode), mode:mode || 'any'})});
       details(seriesId);
@@ -943,7 +943,8 @@
     const qualityBtns = (qualities || []).map(value => `<button type="button" data-quality="${value}" aria-selected="${Number(value) === Number(quality) ? 'true' : 'false'}">${esc(value)}p</button>`).join('') || '<button type="button" disabled>нет</button>';
     const teams = state.teamOpen && team ? `<div class="team-list">${(buckets[kind]?.items || []).map(item => `<button type="button" data-team="${item.id}">${esc(teamName(item))}</button>`).join('')}</div>` : '';
     const play = quality ? `Смотреть · ${quality}p` : 'Смотреть';
-    return `<div class="sheet-scrim" id="sheet-scrim"></div><div class="sheet" role="dialog" aria-label="Серия ${esc(shortNumber(episode.number))}"><div class="sheet__grip"></div><div class="sheet__body"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><div class="t-h2">Серия ${esc(shortNumber(episode.number))}</div><div class="t-small" style="margin-top:3px">${esc(state.selected.item.title)}${episode.title ? ' · ' + esc(episode.title) : ''}</div></div><button class="icon-btn" id="close-sheet" type="button" aria-label="Закрыть" style="width:34px;height:34px">${icon('x', 16)}</button></div><div class="t-cap" style="margin:16px 0 10px;color:var(--muted)">Серия</div><div class="ep-grid">${grid}</div><div class="t-cap" style="margin:18px 0 10px;color:var(--muted)">Перевод</div><div class="seg">${typeBtn('sub', 'Русские субтитры', 'нет субтитров')}${typeBtn('voice', 'Русская озвучка', 'нет озвучки')}</div><button class="team-row row" id="change-team" type="button" ${team ? '' : 'disabled'}><span class="muted">文</span><span class="grow"><span class="t-h3" style="font-size:14.5px;display:block">${team ? esc(teamName(team)) : 'Нет перевода'}</span><span class="t-small" style="font-size:12px;display:block">${team ? 'последний выбор · сменить' : 'для этой серии'}</span></span><span class="muted">›</span></button>${teams}<div class="t-cap" style="margin:18px 0 10px;color:var(--muted)">Качество</div><div class="seg">${qualityBtns}</div>${episode.watched ? '<p class="t-small" style="margin-top:10px">Серия отмечена просмотренной.</p>' : '<button class="text-link" id="mark-watched" type="button" style="margin-top:8px">Отметить просмотренной</button>'}</div><div class="sheet__foot"><button class="btn" id="watch-now" type="button" style="flex:1" ${quality ? '' : 'disabled'}>${icon('play', 18)} ${play}</button><button class="btn btn--ghost" id="download-episode" type="button" style="width:50px;padding:0" aria-label="Скачать" ${quality ? '' : 'disabled'}>${icon('dl', 20)}</button></div></div>`;
+    const sourceNote = state.sourceNote ? `<p class="t-small" style="color:var(--accent);margin:8px 0 0">${esc(state.sourceNote)}</p>` : '';
+    return `<div class="sheet-scrim" id="sheet-scrim"></div><div class="sheet" role="dialog" aria-label="Серия ${esc(shortNumber(episode.number))}"><div class="sheet__grip"></div><div class="sheet__body"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><div class="t-h2">Серия ${esc(shortNumber(episode.number))}</div><div class="t-small" style="margin-top:3px">${esc(state.selected.item.title)}${episode.title ? ' · ' + esc(episode.title) : ''}</div></div><button class="icon-btn" id="close-sheet" type="button" aria-label="Закрыть" style="width:34px;height:34px">${icon('x', 16)}</button></div><div class="t-cap" style="margin:16px 0 10px;color:var(--muted)">Серия</div>${sourceNote}<div class="ep-grid">${grid}</div><div class="t-cap" style="margin:18px 0 10px;color:var(--muted)">Перевод</div><div class="seg">${typeBtn('sub', 'Русские субтитры', 'нет субтитров')}${typeBtn('voice', 'Русская озвучка', 'нет озвучки')}</div><button class="team-row row" id="change-team" type="button" ${team ? '' : 'disabled'}><span class="muted">文</span><span class="grow"><span class="t-h3" style="font-size:14.5px;display:block">${team ? esc(teamName(team)) : 'Нет перевода'}</span><span class="t-small" style="font-size:12px;display:block">${team ? 'последний выбор · сменить' : 'для этой серии'}</span></span><span class="muted">›</span></button>${teams}<div class="t-cap" style="margin:18px 0 10px;color:var(--muted)">Качество</div><div class="seg">${qualityBtns}</div>${episode.watched ? '<p class="t-small" style="margin-top:10px">Серия отмечена просмотренной.</p>' : '<button class="text-link" id="mark-watched" type="button" style="margin-top:8px">Отметить просмотренной</button>'}</div><div class="sheet__foot"><button class="btn" id="watch-now" type="button" style="flex:1" ${quality ? '' : 'disabled'}>${icon('play', 18)} ${play}</button><button class="btn btn--ghost" id="download-episode" type="button" style="width:50px;padding:0" aria-label="Скачать" ${quality ? '' : 'disabled'}>${icon('dl', 20)}</button></div></div>`;
   }
   async function paintSheet(kind) {
     const buckets = ruBuckets(state.translationGroups || []);
@@ -1101,12 +1102,42 @@
     };
     await render(initialQuery);
   }
+  async function continueWithSaved(episodeId) {
+    const seriesId = state.selected?.item?.series_id;
+    const playback = state.selected?.playback;
+    if (!seriesId) return selectEpisode(episodeId);
+    try {
+      const data = await api(`/api/library/${seriesId}/episodes/${episodeId}/continuation`);
+      if (!data.matched) {
+        await selectEpisode(episodeId, data.reason || '');
+        return;
+      }
+      state.sourceNote = '';
+      state.episode = state.selected.episodes.find(item => Number(item.id) === Number(episodeId));
+      state.translation = Number(data.translation_id);
+      if (Number(playback?.episode_id) === Number(episodeId)) {
+        state.resumePosition = Number(playback?.position_seconds) || 0;
+        state.resumeEpisodeId = Number(episodeId);
+      } else {
+        state.resumePosition = 0;
+        state.resumeEpisodeId = null;
+      }
+      await player(Number(data.quality));
+    } catch (_) {
+      state.sourceNote = '';
+      await selectEpisode(episodeId);
+    }
+  }
   async function resumeDirect(episodeId) {
     try {
       const playback = state.selected?.playback;
       state.episode = state.selected.episodes.find(item => Number(item.id) === Number(episodeId));
       state.resumePosition = Number(playback?.position_seconds) || 0;
       state.resumeEpisodeId = Number(episodeId);
+      if (playback?.preference_kind && playback?.preference_studio) {
+        await continueWithSaved(episodeId);
+        return;
+      }
       if (!playback?.translation_id || !playback?.quality) {
         await selectEpisode(episodeId);
         return;
@@ -1126,8 +1157,9 @@
       await selectEpisode(episodeId);
     }
   }
-  async function selectEpisode(episodeId) {
+  async function selectEpisode(episodeId, note) {
     try {
+      state.sourceNote = note || '';
       state.episode = state.selected.episodes.find(item => Number(item.id) === Number(episodeId));
       if (!state.episode) throw new Error('Серия больше недоступна.');
       const data = await api(`/api/episodes/${episodeId}/translations?series_id=${encodeURIComponent(state.selected.item.series_id)}`);
@@ -1166,7 +1198,7 @@
   function downloadOptions(quality) { root.innerHTML = `<h1>Скачать</h1><p class="meta">${esc(state.selected.item.title)} · серия ${esc(state.episode.number)} · ${quality}p</p><section class="panel"><strong>Эта серия</strong><p class="meta">Подготовим MKV без перекодирования.</p><button class="action" id="download-browser">Скачать в Mini App</button><button class="action secondary" id="download-telegram">Отправить в Telegram</button></section><section class="panel"><strong>В поездку</strong><p class="meta">Поставить в очередь следующую серию или несколько непросмотренных.</p><button class="action secondary" id="download-travel">Выбрать серии</button></section><button class="action secondary back">Назад</button>`; root.querySelector('#download-browser').onclick = () => queueDownload(quality, 'browser'); root.querySelector('#download-telegram').onclick = () => queueDownload(quality, 'telegram'); root.querySelector('#download-travel').onclick = () => travelMode(quality); root.querySelector('.back').onclick = () => qualities(state.translation); }
   async function queueDownload(quality, delivery) { try { const job = await api('/api/downloads', {method:'POST',body:JSON.stringify({series_id:state.selected.item.series_id,episode_id:state.episode.id,translation_id:state.translation,quality,delivery})}); root.innerHTML = `<h1>Подготовка поставлена в очередь</h1><p class="meta">Серия ${esc(state.episode.number)} · ${quality}p</p><p id="job-status">${esc(job.status)}</p><button class="action secondary" id="downloads">Все загрузки</button><button class="action secondary back">К аниме</button>`; root.querySelector('#downloads').onclick = downloads; root.querySelector('.back').onclick = () => details(state.selected.item.series_id); const poll = async () => { const current = await api('/api/downloads/' + encodeURIComponent(job.id)); const node = root.querySelector('#job-status'); if (!node) return; node.textContent = jobStatus(current.status); if (current.status === 'ready') { const ticket = await api('/api/downloads/' + encodeURIComponent(job.id) + '/ticket', {method:'POST'}); node.innerHTML = `<a class="action" href="${ticket.url}">Скачать готовый MKV</a>`; return; } if (current.status === 'queued' || current.status === 'preparing') setTimeout(() => poll().catch(()=>{}), 2500); }; setTimeout(() => poll().catch(()=>{}), 1500); } catch(error) { fail(error); } }
   const jobStatus = status => ({queued:'В очереди',preparing:'Подготавливается',ready:'Готово',sent:'Отправлено в Telegram',failed:'Не удалось подготовить',cancelled:'Отменено',expired:'Срок хранения истёк'}[status] || status);
-  async function travelMode(quality) { root.innerHTML = `<h1>В поездку</h1><p class="meta">${esc(state.selected.item.title)} · ${quality}p. В очередь попадёт текущая серия, если она ещё не просмотрена, и следующие. Будет использован выбранный перевод или доступный перевод того же типа и языка.</p><section class="panel"><label>Куда отправить<select id="travel-delivery"><option value="browser">Скачать через Mini App</option><option value="telegram">Отправить в Telegram</option></select></label></section><button class="action" data-travel-count="1">Текущую серию</button><button class="action" data-travel-count="3">Текущую и следующие 2</button><button class="action" data-travel-count="5">Текущую и следующие 4</button><button class="action secondary" data-travel-all="true">Все непросмотренные от текущей</button><button class="action secondary back">Назад</button>`; useBack(); root.querySelector('.back').onclick = () => qualities(state.translation); const start = async (count, allAvailable) => { try { const data = await api('/api/travel', {method:'POST',body:JSON.stringify({series_id:state.selected.item.series_id,anchor_episode_id:state.episode.id,translation_id:state.translation,quality,count,all_available:allAvailable,delivery:root.querySelector('#travel-delivery').value})}); root.innerHTML = `<h1>Подготовка поставлена в очередь</h1><p class="meta">Добавлено: ${esc(data.queued)} из ${esc(data.requested)}. ${esc(data.message)}</p>${data.skipped_episodes.length ? `<p class="meta">Нет подходящего перевода у серий: ${esc(data.skipped_episodes.join(', '))}</p>` : ''}${data.batch_limited ? '<p class="meta">За один запуск можно поставить не более 25 серий.</p>' : ''}<button class="action" id="downloads">Открыть загрузки</button><button class="action secondary back">К аниме</button>`; root.querySelector('#downloads').onclick = downloads; root.querySelector('.back').onclick = () => details(state.selected.item.series_id); } catch(error) { fail(error); } }; root.querySelectorAll('[data-travel-count]').forEach(button => button.onclick = () => start(Number(button.dataset.travelCount), false)); root.querySelector('[data-travel-all]').onclick = () => start(5, true); }
+  async function travelMode(quality) { root.innerHTML = `<h1>В поездку</h1><p class="meta">${esc(state.selected.item.title)} · ${quality}p. В очередь попадёт текущая серия, если она ещё не просмотрена, и следующие. Для каждой берётся та же студия и тип; если качества нет, берётся ближайшее меньшее.</p><section class="panel"><label>Куда отправить<select id="travel-delivery"><option value="browser">Скачать через Mini App</option><option value="telegram">Отправить в Telegram</option></select></label></section><button class="action" data-travel-count="1">Текущую серию</button><button class="action" data-travel-count="3">Текущую и следующие 2</button><button class="action" data-travel-count="5">Текущую и следующие 4</button><button class="action secondary" data-travel-all="true">Все непросмотренные от текущей</button><button class="action secondary back">Назад</button>`; useBack(); root.querySelector('.back').onclick = () => qualities(state.translation); const start = async (count, allAvailable) => { try { const data = await api('/api/travel', {method:'POST',body:JSON.stringify({series_id:state.selected.item.series_id,anchor_episode_id:state.episode.id,translation_id:state.translation,quality,count,all_available:allAvailable,delivery:root.querySelector('#travel-delivery').value})}); root.innerHTML = `<h1>Подготовка поставлена в очередь</h1><p class="meta">Добавлено: ${esc(data.queued)} из ${esc(data.requested)}. ${esc(data.message)}</p>${data.skipped_episodes.length ? `<p class="meta">Нет подходящего перевода у серий: ${esc(data.skipped_episodes.join(', '))}</p>` : ''}${data.batch_limited ? '<p class="meta">За один запуск можно поставить не более 25 серий.</p>' : ''}<button class="action" id="downloads">Открыть загрузки</button><button class="action secondary back">К аниме</button>`; root.querySelector('#downloads').onclick = downloads; root.querySelector('.back').onclick = () => details(state.selected.item.series_id); } catch(error) { fail(error); } }; root.querySelectorAll('[data-travel-count]').forEach(button => button.onclick = () => start(Number(button.dataset.travelCount), false)); root.querySelector('[data-travel-all]').onclick = () => start(5, true); }
   function startBatchDownload() {
     state.batchDownload = {
       selected: new Set(), configurations: new Map(), query: '', delivery: 'browser',
@@ -1635,7 +1667,7 @@
       if (nextJump) nextJump.onclick = async () => {
         await save(true);
         state.player?.cleanup(); state.player = null;
-        await selectEpisode(Number(nextJump.getAttribute('data-next-episode')));
+        await continueWithSaved(Number(nextJump.getAttribute('data-next-episode')));
       };
       const telegramBack = telegram?.BackButton;
       const domBack = root.querySelector('.player-back');
@@ -1750,20 +1782,20 @@
             return;
           }
           status.textContent = 'Подбираем перевод следующей серии…';
-          const [current, next] = await Promise.all([
-            api(`/api/episodes/${episode.id}/translations?series_id=${seriesId}`),
-            api(`/api/episodes/${nextEpisode.id}/translations?series_id=${seriesId}`),
-          ]);
+          const saved = await api(`/api/library/${seriesId}/episodes/${nextEpisode.id}/continuation`);
           if (disposed) return;
-          const translation = matchingPlayerTranslation(current.groups, next.groups, translationId);
-          if (!translation) { state.player?.cleanup(); state.player = null; await selectEpisode(nextEpisode.id); return; }
-          const available = await api(`/api/translations/${translation.id}/qualities?series_id=${seriesId}`);
-          if (disposed) return;
-          state.episode = nextEpisode;
-          state.translation = translation.id;
           state.player?.cleanup(); state.player = null;
-          if (available.items.some(value => Number(value) === Number(quality))) { await player(quality); state.player?.video.play().catch(() => {}); }
-          else await qualities(translation.id);
+          if (!saved.matched) {
+            await selectEpisode(nextEpisode.id, saved.reason || '');
+            return;
+          }
+          state.sourceNote = '';
+          state.episode = nextEpisode;
+          state.translation = Number(saved.translation_id);
+          state.resumePosition = 0;
+          state.resumeEpisodeId = null;
+          await player(Number(saved.quality));
+          state.player?.video.play().catch(() => {});
         } catch (error) {
           if (disposed) return;
           status.textContent = error.message || 'Не удалось открыть следующую серию.';

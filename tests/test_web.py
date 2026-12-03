@@ -363,6 +363,35 @@ class WebTests(unittest.TestCase):
         })
         self.assertEqual(denied.status_code, 404)
 
+    def test_saved_studio_is_reused_with_a_lower_quality_and_not_the_other_kind(self):
+        self.store.add_watchlist(42, 55, "Title")
+        self.store.set_playback_choice(42, 55, 700, 800, 1080, kind="voice", language="ru", studio="AniLibria")
+        self.anime.translations = AsyncMock(side_effect=lambda episode_id: {
+            701: [
+                {"id": 1, "typeKind": "sub", "typeLang": "ru", "authorsSummary": "AniLibria"},
+                {"id": 2, "typeKind": "voice", "typeLang": "ru", "authorsSummary": "AniLibria.TV"},
+            ],
+            702: [
+                {"id": 3, "typeKind": "sub", "typeLang": "ru", "authorsSummary": "[AniLibria]"},
+            ],
+        }.get(episode_id, []))
+        self.anime.available_qualities = AsyncMock(return_value=[720, 480])
+        reused = self.client.get("/api/library/55/episodes/701/continuation", headers=self.headers(42))
+        self.assertEqual(reused.status_code, 200)
+        self.assertTrue(reused.json()["matched"])
+        self.assertEqual(reused.json()["translation_id"], 2)
+        self.assertEqual(reused.json()["quality"], 720)
+        self.assertTrue(reused.json()["stepped_down"])
+        self.assertEqual(self.store.playback_progress(42, 55)["preference_quality"], 1080)
+        missing = self.client.get("/api/library/55/episodes/702/continuation", headers=self.headers(42))
+        self.assertFalse(missing.json()["matched"])
+        self.assertIn("Озвучка", missing.json()["reason"])
+        self.assertIn("AniLibria", missing.json()["reason"])
+        self.anime.available_qualities = AsyncMock(return_value=[1080, 720])
+        restored = self.client.get("/api/library/55/episodes/701/continuation", headers=self.headers(42))
+        self.assertEqual(restored.json()["quality"], 1080)
+        self.assertFalse(restored.json()["stepped_down"])
+
     def test_batch_download_keeps_each_episode_translation_and_quality_separate(self):
         self.store.add_watchlist(42, 55, "Title")
         self.anime.episodes = AsyncMock(return_value=[

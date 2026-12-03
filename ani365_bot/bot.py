@@ -11,7 +11,10 @@ from .config import ConfigError
 from .episodes import availability_episode, is_extra_episode
 from .media import MediaError
 from .store import StateError
-from .translations import group_translations
+from .continuation import (
+    choose_quality, match_translation, quality_reason, translation_studio, unavailable_reason,
+)
+from .translations import TranslationGroup, group_translations, viewing_type
 
 
 LOG = logging.getLogger(__name__)
@@ -761,6 +764,13 @@ class Bot:
                     LOG.warning("Upload status update failed (code %s); continuing", exc.code)
                 series_id = int(selected["series"]["id"])
                 watch = self.store.get_watchlist(user_id, series_id)
+                if watch:
+                    kind, language = viewing_type(selected["translations"])
+                    self.store.set_playback_choice(
+                        user_id, series_id, int(selected["episodes"]["id"]),
+                        int(selected["translations"]["id"]), int(quality),
+                        kind=kind, language=language,
+                        studio=translation_studio(selected["translations"]))
                 markup = None
                 if watch:
                     markup = {"inline_keyboard": [[
@@ -784,6 +794,41 @@ class Bot:
                 pass
         await self.reset(user_id)
 
+    async def _reuse_saved_source(self, user_id, session, episode):
+        """Download the next episode with the studio and quality saved for this series."""
+        series = session.selected.get("series")
+        if not isinstance(series, dict) or series.get("id") is None:
+            return False
+        series_id = int(series["id"])
+        saved = self.store.playback_progress(user_id, series_id) or {}
+        kind = saved.get("preference_kind")
+        studio = saved.get("preference_studio")
+        wanted = saved.get("preference_quality") or saved.get("quality")
+        if not kind or not studio or not wanted:
+            return False
+        rows = await self.anime.translations(int(episode["id"]))
+        same_episode = saved.get("episode_id") == int(episode["id"])
+        translation = match_translation(
+            rows, kind=kind, language=saved.get("preference_language") or "", studio=studio,
+            translation_id=saved.get("translation_id") if same_episode else None)
+        if translation is None:
+            await self.notice(unavailable_reason(kind, studio), user_id=user_id)
+            return False
+        token = self._anime_token(user_id)
+        if not token:
+            return False
+        heights = await self.anime.available_qualities(int(translation["id"]), token)
+        quality = choose_quality(heights, wanted)
+        if quality is None:
+            await self.notice(quality_reason(wanted), user_id=user_id)
+            return False
+        row_kind, language = viewing_type(translation)
+        session.selected["episodes"] = episode
+        session.selected["translation_types"] = TranslationGroup(row_kind, language, [translation])
+        session.selected["translations"] = translation
+        await self._send_selected_video(user_id, session, quality)
+        return True
+
     async def choose(self, item, user_id=None):
         user_id = self._user(user_id)
         session = self._session(user_id)
@@ -798,6 +843,8 @@ class Bot:
             await self._select_saved(user_id, item)
             return
         if session.stage == "episodes":
+            if await self._reuse_saved_source(user_id, session, item):
+                return
             rows, stage = group_translations(await self.anime.translations(item["id"])), "translation_types"
             empty = "Для этой серии нет доступных переводов или оригинала. Выбери другую."
         elif session.stage == "translation_types":
