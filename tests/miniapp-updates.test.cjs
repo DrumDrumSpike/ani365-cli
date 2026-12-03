@@ -5,6 +5,8 @@ const vm = require('node:vm');
 const source = fs.readFileSync('ani365_bot/web_static/app.js', 'utf8');
 function extract(start, end, context) {
   vm.createContext(context);
+  const helpers = source.slice(source.indexOf('  function isStoryEpisode('), source.indexOf('  const navItems'));
+  vm.runInContext(helpers, context);
   vm.runInContext(source.slice(source.indexOf(start), source.indexOf(end)), context);
   return context;
 }

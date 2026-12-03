@@ -279,6 +279,8 @@ function episodePlayer({last = false, missingTranslation = false, missingQuality
     qualities: async id => calls.push(['qualities', id]),
   };
   vm.createContext(context);
+  const helpers = source.slice(source.indexOf('  function isStoryEpisode('), source.indexOf('  const navItems'));
+  vm.runInContext(helpers, context);
   vm.runInContext(source.slice(source.indexOf('  function matchingPlayerTranslation('), source.indexOf("  api('/api/me')")), context);
   return {context, state, calls, events, nodes, intervals, mainButton, backButton, get playCount() {return playCount;}};
 }

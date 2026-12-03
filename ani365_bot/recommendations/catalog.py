@@ -81,14 +81,16 @@ def normalize_anime(row, *, include_related=False):
 
 
 class ShikimoriCatalog:
-    url = "https://shikimori.io/api/graphql"
-    rest_url = "https://shikimori.io/api"
     batch_size = 50
 
-    def __init__(self, *, transport=None, delay=0.35, user_agent="ani365-mini-app"):
+    def __init__(self, *, transport=None, delay=0.35, user_agent="ani365-mini-app",
+                 base_url="https://shikimori.io"):
         self.transport = transport
         self.delay = delay
         self.user_agent = user_agent
+        base = str(base_url or "https://shikimori.io").rstrip("/")
+        self.url = base + "/api/graphql"
+        self.rest_url = base + "/api"
 
     async def _query(self, query, variables):
         try:
