@@ -111,7 +111,9 @@ test('home watch CTA resumes saved playback or selects the next real unwatched e
   let withPlayback = true, resumeWatched = false;
   const context = extract('  async function openHomeSeries(', '  function bindHomePullToRefresh(', {
     state, details: async id => { state.selected = {item: {series_id: id}, playback: withPlayback ? {episode_id: 201} : null, episodes: [{id: 201, watched: resumeWatched}, {id: 202, watched: false}]}; return true; },
-    resumeDirect: async id => calls.push(['resume', id]), selectEpisode: async id => calls.push(['select', id]),
+    resumeDirect: async id => calls.push(['resume', id]),
+    selectEpisode: async id => calls.push(['select', id]),
+    continueWithSaved: async id => calls.push(['select', id]),
   });
   await context.openHomeSeries(10);
   assert.deepEqual(calls, [['resume', 201]]);

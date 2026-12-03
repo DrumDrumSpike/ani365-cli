@@ -28,6 +28,10 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from .api import APIError, Anime365, number, title
+from .continuation import (
+    choose_quality, match_translation, quality_reason, translation_studio,
+    unavailable_reason,
+)
 from .episodes import availability_episode, extra_badge, is_extra_episode, order_episodes
 from .store import HENTAI_SERIES_OFFSET
 from .downloads import DownloadManager
@@ -455,12 +459,9 @@ def _translation_profile(item):
 
 
 def _preferred_translation(rows, profile):
-    """Use the selected studio if present, then safely fall back to its type/language."""
-    same_format = [row for row in rows if _translation_profile(row)[:2] == profile[:2]]
-    if not same_format:
-        return None
-    exact = next((row for row in same_format if _translation_profile(row)[2] == profile[2]), None)
-    return exact or same_format[0]
+    """Same studio and same kind. A dub is not replaced by subtitles or another studio."""
+    kind, language, studio = profile
+    return match_translation(rows, kind=kind, language=language, studio=studio)
 
 
 SHIKIMORI_STATUSES = {"planned", "watching", "rewatching", "completed", "on_hold", "dropped"}
@@ -2151,6 +2152,43 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
             _api_error(exc)
         return {"items": values}
 
+    @app.get("/api/library/{series_id}/episodes/{episode_id}/continuation")
+    async def episode_continuation(series_id: int, episode_id: int,
+                                   user_id=Depends(authenticated_user)):
+        """Resolve the saved studio and quality for one later episode.
+
+        One translation list and, only after a studio match, one quality read.
+        A missing studio returns the manual picker; it does not guess another kind.
+        """
+        app.state.limiter.check(user_id, "continuation", 30)
+        if not store.has_watchlist(user_id, series_id):
+            raise HTTPException(404, "Anime is not in your library.")
+        saved = store.playback_progress(user_id, series_id) or {}
+        kind = saved.get("preference_kind")
+        studio = saved.get("preference_studio")
+        wanted = saved.get("preference_quality") or saved.get("quality")
+        if not kind or not studio or not wanted:
+            return {"matched": False, "reason": ""}
+        try:
+            source, token, _upstream_series_id, _provider = source_for_series(series_id)
+            rows = await source.translations(episode_id)
+            same_episode = saved.get("episode_id") == episode_id
+            translation = match_translation(
+                rows, kind=kind, language=saved.get("preference_language") or "", studio=studio,
+                translation_id=saved.get("translation_id") if same_episode else None)
+            if translation is None:
+                return {"matched": False, "reason": unavailable_reason(kind, studio)}
+            heights = await source.available_qualities(int(translation["id"]), token)
+        except APIError as exc:
+            _api_error(exc)
+        quality = choose_quality(heights, wanted)
+        if quality is None:
+            return {"matched": False, "reason": quality_reason(wanted)}
+        return {"matched": True, "translation_id": int(translation["id"]), "quality": quality,
+                "saved_quality": int(wanted), "kind": kind, "studio": studio,
+                "label": translation_studio(translation) or studio,
+                "stepped_down": quality != int(wanted), "reason": ""}
+
     @app.post("/api/play")
     async def play(payload: PlayRequest, user_id=Depends(authenticated_user)):
         app.state.limiter.check(user_id, "play", 30)
@@ -2163,7 +2201,9 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
             if episode is None:
                 raise HTTPException(422, "Выбранная серия больше недоступна.")
             translations = await source_client.translations(payload.episode_id)
-            if not any(int(row.get("id", 0)) == payload.translation_id for row in translations):
+            selected = next((row for row in translations
+                             if int(row.get("id", 0)) == payload.translation_id), None)
+            if selected is None:
                 raise HTTPException(422, "Выбранный перевод больше недоступен.")
             source = await source_client.media_source(payload.translation_id, payload.quality, token)
         except APIError as exc:
@@ -2178,8 +2218,10 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
             subtitle_url = f"/api/subtitles/{subtitle_ticket}"
         # Direct playback is first choice. The private ticket is only used after
         # a WebView/CDN incompatibility, never for normal video traffic.
+        kind, language = _translation_profile(selected)[:2]
         store.set_playback_choice(user_id, payload.series_id, payload.episode_id,
-                                  payload.translation_id, payload.quality)
+                                  payload.translation_id, payload.quality,
+                                  kind=kind, language=language, studio=translation_studio(selected))
         return {"media_url": source.urls[0], "subtitle_url": subtitle_url,
                 "subtitle_fonts": {family: [f"/assets/subtitle-fonts/{name}" for name in files]
                                    for family, files in subtitle_fonts(config.data_dir).items()} if subtitle_url else {},
@@ -2318,6 +2360,10 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
         if anchor is None or selected is None:
             raise HTTPException(422, "Серия или перевод больше недоступны.")
         profile = _translation_profile(selected)
+        store.save_viewing_preference(
+            user_id, payload.series_id, kind=profile[0], language=profile[1],
+            studio=translation_studio(selected), quality=payload.quality,
+            episode_id=payload.anchor_episode_id, translation_id=payload.translation_id)
         anchor_index = next(index for index, row in enumerate(episodes)
                             if int(row.get("id", 0)) == payload.anchor_episode_id)
         # Start with the selected episode when it is not watched yet. This lets a
@@ -2336,14 +2382,23 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
                 skipped.append(str(episode.get("episodeFull") or episode.get("episodeInt") or "?"))
                 continue
             translation = _preferred_translation(rows, profile)
+            episode_number = str(episode.get("episodeFull") or episode.get("episodeInt") or "?")
             if translation is None:
-                skipped.append(str(episode.get("episodeFull") or episode.get("episodeInt") or "?"))
+                skipped.append(episode_number)
+                continue
+            try:
+                heights = await source.available_qualities(int(translation["id"]), _token)
+            except APIError:
+                skipped.append(episode_number)
+                continue
+            chosen_quality = choose_quality(heights, payload.quality)
+            if chosen_quality is None:
+                skipped.append(episode_number)
                 continue
             job_id = secrets.token_urlsafe(24)
             job = store.create_download_job(
-                job_id, user_id, payload.series_id, int(episode["id"]),
-                str(episode.get("episodeFull") or episode.get("episodeInt") or "?"),
-                int(translation["id"]), payload.quality, payload.delivery)
+                job_id, user_id, payload.series_id, int(episode["id"]), episode_number,
+                int(translation["id"]), chosen_quality, payload.delivery)
             if job:
                 app.state.downloads.enqueue(job_id)
                 jobs.append(job)
