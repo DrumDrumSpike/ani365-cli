@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from ani365_bot.api import APIError, Anime365, Telegram, media_source, qualities
 from ani365_bot.config import Config
+from ani365_bot.shikimori import Shikimori
 from ani365_bot.http import HTTPClient, NetworkError, NoRedirects, Response
 from ani365_bot.store import Store
 
@@ -198,6 +199,21 @@ class ShapeTests(unittest.TestCase):
         with patch.dict(os.environ, values, clear=True):
             with self.assertRaises(ValueError):
                 Config.from_env()
+
+    def test_shikimori_url_is_one_origin_and_derives_api_oauth_and_web(self):
+        base = {"BOT_TOKEN": "fake:token", "OWNER_ID": "42", "ANI365_TOKEN": "shared-token"}
+        with patch.dict(os.environ, base, clear=True):
+            self.assertEqual(Config.from_env().shikimori_url, "https://shikimori.io")
+        with patch.dict(os.environ, {**base, "SHIKIMORI_URL": "https://shikimori.io/"}, clear=True):
+            self.assertEqual(Config.from_env().shikimori_url, "https://shikimori.io")
+        with patch.dict(os.environ, {**base, "SHIKIMORI_URL": "https://shikimori.io/api"}, clear=True):
+            with self.assertRaises(ValueError):
+                Config.from_env()
+        client = Shikimori("id", "secret", "https://anime.example/callback", base_url="https://shikimori.io")
+        self.assertEqual(client.web_base, "https://shikimori.io")
+        self.assertEqual(client.oauth_base, "https://shikimori.io/oauth")
+        self.assertEqual(client.api_base, "https://shikimori.io/api")
+        self.assertEqual(client.graphql_url, "https://shikimori.io/api/graphql")
 
     def test_invalid_config_rejected_without_echoing_secret(self):
         with patch.dict(os.environ, {"BOT_TOKEN": "secret", "OWNER_ID": "42"}, clear=True):

@@ -15,17 +15,20 @@ class ShikimoriError(Exception):
 
 
 class Shikimori:
-    oauth_base = "https://shikimori.io/oauth"
-    api_base = "https://shikimori.io/api"
-    graphql_url = "https://shikimori.io/api/graphql"
     anime_batch_size = 50
     # Keep well below both published per-second and per-minute request limits.
     anime_batch_delay = 0.7
     user_rate_statuses = {"planned", "watching", "rewatching", "completed", "on_hold", "dropped"}
 
-    def __init__(self, client_id, client_secret, redirect_uri, app_name="ani365-mini-app"):
+    def __init__(self, client_id, client_secret, redirect_uri, app_name="ani365-mini-app",
+                 base_url="https://shikimori.io"):
         self.client_id, self.client_secret, self.redirect_uri = client_id, client_secret, redirect_uri
         self.app_name = app_name
+        base = str(base_url or "https://shikimori.io").rstrip("/")
+        self.web_base = base
+        self.oauth_base = base + "/oauth"
+        self.api_base = base + "/api"
+        self.graphql_url = base + "/api/graphql"
 
     @property
     def configured(self):

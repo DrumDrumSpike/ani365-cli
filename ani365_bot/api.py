@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 
+from .episodes import order_episodes
 from .http import NetworkError
 from .matching import normalise_title
 
@@ -315,7 +316,7 @@ class Anime365:
     async def episodes(self, series_id):
         rows = await self.listing("episodes", seriesId=series_id, isActive=1,
                                   fields="id,episodeFull,episodeInt,episodeTitle,episodeType")
-        return sorted(rows, key=lambda x: (str(x.get("episodeType") or "tv"), number(x.get("episodeInt"))))
+        return order_episodes(rows)
 
     async def series_translations(self, series_id):
         return await self.listing("translations", seriesId=series_id, isActive=1,

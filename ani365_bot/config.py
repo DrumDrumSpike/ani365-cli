@@ -43,6 +43,7 @@ class Config:
     dev_auth: bool = False
     dev_fixtures: bool = False
     dev_llm: str = ""
+    shikimori_url: str = "https://shikimori.io"
 
     @classmethod
     def from_env(cls):
@@ -155,6 +156,16 @@ class Config:
             raise ConfigError("SHIKIMORI_IMPORT_INTERVAL must be a positive number of seconds") from None
         if shikimori_import_interval < 15 * 60:
             raise ConfigError("SHIKIMORI_IMPORT_INTERVAL must be at least 900 seconds")
+        shikimori_url = os.environ.get("SHIKIMORI_URL", "https://shikimori.io").strip().rstrip("/")
+        shikimori_parts = urlsplit(shikimori_url)
+        if (shikimori_parts.scheme != "https" or not shikimori_parts.hostname
+                or shikimori_parts.username or shikimori_parts.password
+                or shikimori_parts.query or shikimori_parts.fragment
+                or shikimori_parts.path not in ("", "/")):
+            raise ConfigError("SHIKIMORI_URL must be an HTTPS origin without a path")
+        shikimori_url = f"https://{shikimori_parts.hostname}"
+        if shikimori_parts.port:
+            shikimori_url += f":{shikimori_parts.port}"
         dev_auth = _bool_env("DEV_AUTH")
         dev_fixtures = _bool_env("DEV_FIXTURES")
         dev_llm_raw = os.environ.get("DEV_LLM", "").strip().lower()
@@ -173,7 +184,8 @@ class Config:
                    shikimori_import_interval, anime_token, hentai_url, hentai_token, mal_client_id,
                    openai_api_key, openai_model, openai_reasoning_effort, xai_api_key, xai_model,
                    xai_reasoning_effort, recommendation_daily_limit, recommendation_candidate_limit,
-                   recommendation_llm_timeout, dev_auth, dev_fixtures, dev_llm_raw)
+                   recommendation_llm_timeout, dev_auth, dev_fixtures, dev_llm_raw,
+                   shikimori_url)
 
 
 def _bool_env(name):

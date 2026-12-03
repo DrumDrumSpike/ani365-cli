@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 from .api import APIError, number, title
 from .config import ConfigError
+from .episodes import availability_episode, is_extra_episode
 from .media import MediaError
 from .store import StateError
 from .translations import group_translations
@@ -64,16 +65,13 @@ def translation_label(item):
 
 def latest_episode(episodes):
     """Choose an availability marker without treating an API id as chronological."""
-    if not episodes:
-        return None
-    numbered = [item for item in episodes if number(item.get("episodeInt") or item.get("episodeFull"))]
-    if numbered:
-        return max(numbered, key=lambda item: number(item.get("episodeInt") or item.get("episodeFull")))
-    return episodes[-1]
+    return availability_episode(episodes)
 
 
 def next_episode(episodes, watched_id=None, watched_number=None):
     """Return the first current episode after durable viewing progress."""
+    story = [item for item in episodes or () if not is_extra_episode(item)]
+    episodes = story or list(episodes or ())
     watched_id = int(watched_id) if str(watched_id or "").isdigit() else None
     if watched_id is not None:
         for index, item in enumerate(episodes):

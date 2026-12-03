@@ -1125,7 +1125,7 @@ variants/720.m3u8?signature=private
         library = self.client.get("/api/library", headers=self.headers(42))
         self.assertEqual(library.status_code, 200)
         self.assertEqual(library.json()["items"][0]["poster_url"],
-                         "https://shikimori.one/system/animes/preview/700.jpg")
+                         "https://shikimori.io/system/animes/preview/700.jpg")
         self.assertEqual(shikimori.animes.await_args.args, (["700"],))
         self.client.get("/api/library", headers=self.headers(42))
         self.assertEqual(shikimori.animes.await_count, 1)
@@ -1173,7 +1173,7 @@ variants/720.m3u8?signature=private
         self.assertEqual(self.store.external_rate_for_series(42, "shikimori", 55)["external_rate_id"], "50")
         self.assertEqual(self.store.external_series_id("shikimori", "700"), None)
         self.assertEqual(self.client.get("/api/library", headers=self.headers(42)).json()["items"][0]["poster_url"],
-                         "https://shikimori.one/system/animes/preview/700.jpg")
+                         "https://shikimori.io/system/animes/preview/700.jpg")
         self.store.add_allowed_user(7, owner_id=42)
         self.store.add_watchlist(7, 55, "Other local title")
         self.assertEqual(self.client.get("/api/library/55/shikimori-rates?query=Shikimori", headers=self.headers(7)).json()["items"], [])
@@ -1207,6 +1207,27 @@ variants/720.m3u8?signature=private
         self.assertEqual(payload["new_episodes"][0]["last_available_episode_number"], "7 серия")
         self.assertEqual(payload["continue"], [])
         self.assertEqual(self.store.pending_notifications(), [])
+
+    def test_mushoku_part_2_episode_sheet_drops_other_rows_and_sorts_story_first(self):
+        from test_episodes import MUSHOKU_PART_2
+        self.store.add_watchlist(42, 24177, "Реинкарнация безработного: История о приключениях в другом мире. Часть 2")
+        self.store.update_progress(42, 24177, {"id": 262623, "episodeFull": "5 серия"})
+        self.anime.episodes = AsyncMock(return_value=list(MUSHOKU_PART_2))
+        card = self.client.get("/api/library/24177", headers=self.headers(42))
+        self.assertEqual(card.status_code, 200)
+        rows = card.json()["episodes"]
+        self.assertEqual([row["number"] for row in rows], [
+            "1 серия", "2 серия", "3 серия", "4 серия", "5 серия", "6 серия", "6.5 серия",
+            "7 серия", "8 серия", "9 серия", "10 серия", "11 серия", "12 серия", "Трейлер",
+        ])
+        by_number = {row["number"]: row for row in rows}
+        self.assertTrue(by_number["1 серия"]["watched"])
+        self.assertTrue(by_number["5 серия"]["watched"])
+        self.assertFalse(by_number["6 серия"]["watched"])
+        self.assertFalse(by_number["6.5 серия"]["watched"])
+        self.assertTrue(by_number["Трейлер"]["extra"])
+        self.assertFalse(by_number["Трейлер"]["watched"])
+        self.assertNotIn("Другой", " ".join(row["number"] for row in rows))
 
     def test_completed_shikimori_titles_are_in_library_but_not_active_sections(self):
         self.store.add_watchlist(42, 55, "Finished")

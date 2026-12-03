@@ -84,6 +84,7 @@ sudo chmod 600 .env
 | `OWNER_ID` или `TELEGRAM_ID` | Числовой ID владельца и администратора, не `@username` |
 | `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Данные приложения с `my.telegram.org` для локального Bot API |
 | `ANI365_BASE_URL` | Необязательно; по умолчанию `https://smotret-anime.app/api` |
+| `SHIKIMORI_URL` | Необязательно; публичный адрес Shikimori, по умолчанию `https://shikimori.io`. Из него собираются OAuth, API и адреса обложек |
 | `ANI365_TOKEN` | Общий токен Anime365 для бота, Mini App и offline jobs; обязателен |
 | `HENTAI_BASE_URL`, `HENTAI_TOKEN` | Необязательный отдельный Hentai365 API-источник только для Mini App. Можно указать `hentai365.ru`; адрес станет `https://hentai365.ru/api`. Нужен отдельный API-токен. |
 | `WATCH_CHECK_INTERVAL` | Необязательно; интервал проверки новых серий в секундах, по умолчанию `600` |
@@ -246,7 +247,9 @@ Mini App дополнительно хранит позицию, длитель�
 
 Mini App уже поддерживает безопасное OAuth-подключение. Создай приложение
 Shikimori, укажи redirect URI `https://<домен>/api/shikimori/callback` и заполни
-все три `SHIKIMORI_*` переменные. Callback связан с Telegram-пользователем
+`SHIKIMORI_CLIENT_ID`, `SHIKIMORI_CLIENT_SECRET` и `SHIKIMORI_REDIRECT_URI`.
+`SHIKIMORI_URL` задаёт сайт Shikimori (по умолчанию `https://shikimori.io`);
+отдельно прописывать API или OAuth-адрес не нужно. Callback связан с Telegram-пользователем
 одноразовым state, а access/refresh tokens хранятся зашифрованно тем же Fernet
 ключом. Они не возвращаются в Mini App и не попадают в логи.
 
@@ -404,7 +407,7 @@ Shikimori, и только вверх: автоматика никогда не 
 все серии просмотренными или убрать тайтл из списка Shikimori. Запись идёт на
 Shikimori токеном с сервера, затем в локальный кэш. Карточка сначала рисуется из
 кэша, затем одним запросом `GET /api/v2/user_rates/:id` подтягивает оценку, статус
-и серии, если человек менял их на shikimori.one. Повторное открытие той же карточки
+и серии, если человек менял их на shikimori.io. Повторное открытие той же карточки
 в течение 45 секунд сеть не трогает. Ошибка сети, истёкший токен или лимит запросов
 оставляют кэш и тихо пишут «данные могут быть устаревшими». Если записи на Shikimori
 уже нет, локальная привязка снимается. Ошибка записи не затирает уже сохранённое и

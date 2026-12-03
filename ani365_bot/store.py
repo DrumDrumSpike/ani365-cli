@@ -6,6 +6,8 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from .episodes import is_extra_episode
+
 
 HENTAI_SERIES_OFFSET = 1_000_000_000_000
 SCHEMA_VERSION = 19
@@ -2333,9 +2335,12 @@ class Store:
         erase that work because candidates are stored before any API request.
         """
         series_id = self._positive_id(series_id, "series_id")
+        raw = [episode for episode in episodes or () if isinstance(episode, dict)]
+        story = [episode for episode in raw if not is_extra_episode(episode)]
+        marker = (story or raw or [None])[-1]
         episodes = self._episodes(episodes)
         now = self._now(now)
-        latest = episodes[-1] if episodes else None
+        latest = self._episode(marker) if marker else (episodes[-1] if episodes else None)
         with self.db:
             rows = self.db.execute("""
                 SELECT user_id, notifications_enabled, notification_baselined

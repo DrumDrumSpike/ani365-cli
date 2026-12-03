@@ -219,11 +219,9 @@
           if (!await details(seriesId)) return;
           const playback = state.selected.playback;
           const episodes = state.selected.episodes;
-          const storyLike = ep => !/trailer|трейлер|special|спешл|preview|\bpv\b|\bcm\b|music|opening|ending|recap/i.test([ep && ep.type, ep && ep.number, ep && ep.title].filter(Boolean).join(' '));
-          const savedEpisode = episodes.find(item => Number(item.id) === Number(playback?.episode_id) && !item.watched && storyLike(item));
+          const savedEpisode = episodes.find(item => Number(item.id) === Number(playback?.episode_id) && !item.watched && isStoryEpisode(item));
           if (savedEpisode) return resumeDirect(savedEpisode.id);
-          const story = episodes.filter(storyLike);
-          const nextEpisode = (story.length ? story : episodes).find(item => !item.watched);
+          const nextEpisode = storyEpisodes(episodes).find(item => !item.watched);
           if (nextEpisode) await selectEpisode(nextEpisode.id);
         };
       }
@@ -257,15 +255,13 @@
     }).join('')}</div>`;
   }
   async function openHomeSeries(seriesId) {
-    const storyLike = ep => !/trailer|трейлер|special|спешл|preview|\bpv\b|\bcm\b|music|opening|ending|recap/i.test([ep && ep.type, ep && ep.number, ep && ep.title].filter(Boolean).join(' '));
     const loaded = await details(seriesId);
     if (!loaded || Number(state.selected?.item?.series_id) !== Number(seriesId)) return;
     const playback = state.selected.playback;
     const episodes = state.selected.episodes || [];
-    const resumeEpisode = episodes.find(item => Number(item.id) === Number(playback?.episode_id) && !item.watched && storyLike(item));
+    const resumeEpisode = episodes.find(item => Number(item.id) === Number(playback?.episode_id) && !item.watched && isStoryEpisode(item));
     if (resumeEpisode) return resumeDirect(resumeEpisode.id);
-    const story = episodes.filter(storyLike);
-    const nextEpisode = (story.length ? story : episodes).find(item => !item.watched) || (story.length ? story : episodes)[Math.max(0, (story.length ? story : episodes).length - 1)];
+    const nextEpisode = nextStoryEpisode(episodes);
     if (nextEpisode) await selectEpisode(nextEpisode.id);
   }
   function bindHomePullToRefresh() {
@@ -930,14 +926,20 @@
       if (!enabled) return `<button type="button" disabled aria-disabled="true">${label}<span class="seg__miss">${miss}</span></button>`;
       return `<button type="button" data-kind="${id}" aria-selected="${kind === id ? 'true' : 'false'}">${label}</button>`;
     };
-    const grid = episodes.map(ep => {
+    const epCell = ep => {
       const classes = ['ep'];
       if (Number(ep.id) === Number(episode.id)) classes.push('ep--selected');
       else if (ep.watched) classes.push('ep--seen');
       else if (Number(ep.id) === Number(currentId)) classes.push('ep--current');
       if (!ep.watched && Number(ep.id) === Number(state.selected.item.last_available_episode_id)) classes.push('ep--new');
       return `<button type="button" class="${classes.join(' ')}" data-sheet-episode="${ep.id}">${esc(shortNumber(ep.number))}</button>`;
-    }).join('');
+    };
+    const story = episodes.filter(ep => !ep.extra);
+    const extras = episodes.filter(ep => ep.extra);
+    const shown = story.length ? story : episodes;
+    const grid = shown.map(epCell).join('') + (story.length && extras.length
+      ? `<div class="t-cap" style="grid-column:1/-1;margin-top:8px">Дополнительно</div>${extras.map(epCell).join('')}`
+      : '');
     const qualityBtns = (qualities || []).map(value => `<button type="button" data-quality="${value}" aria-selected="${Number(value) === Number(quality) ? 'true' : 'false'}">${esc(value)}p</button>`).join('') || '<button type="button" disabled>нет</button>';
     const teams = state.teamOpen && team ? `<div class="team-list">${(buckets[kind]?.items || []).map(item => `<button type="button" data-team="${item.id}">${esc(teamName(item))}</button>`).join('')}</div>` : '';
     const play = quality ? `Смотреть · ${quality}p` : 'Смотреть';
@@ -1609,9 +1611,7 @@
       const translationId = state.translation;
       const episodes = state.selected.episodes;
       const currentIndex = episodes.findIndex(item => item.id === episode.id);
-      const storyLike = item => !/trailer|трейлер|special|спешл|preview|\bpv\b|\bcm\b|music|opening|ending|recap/i.test([item && item.type, item && item.number, item && item.title].filter(Boolean).join(' '));
-      const story = episodes.filter(storyLike);
-      const nextEpisode = (story.length ? story : episodes).find(item => episodes.findIndex(ep => ep.id === item.id) > currentIndex);
+      const nextEpisode = storyEpisodes(episodes).find(item => episodes.findIndex(ep => ep.id === item.id) > currentIndex);
       let active = true, disposed = false, pending = Promise.resolve(), countdownTimer = null;
       let last = 0, usingProxy = false, primaryAction = null;
       const result = await api('/api/play', {method:'POST', body:JSON.stringify({series_id:seriesId, episode_id:episode.id, translation_id:translationId, quality})});
@@ -1815,5 +1815,11 @@
       video.addEventListener('error', () => { if (!usingProxy) fallback().catch(() => {}); });
     } catch (error) { destroyHls(); fail(error); }
   }
-  api('/api/me').then(async user => { loadAdultPreference(user.user_id); const params = new URLSearchParams(location.search); const seriesId = Number(params.get('series_id')); const episodeId = Number(params.get('episode_id')); if (seriesId) { const opened = await details(seriesId); if (opened && episodeId && state.selected.episodes.some(item => item.id === episodeId)) await selectEpisode(episodeId); } else await home(); }).catch(error => { root.innerHTML = `<p class="error">${esc(error.message)}${initData ? '' : '<br>Откройте страницу из Telegram.'}</p>`; });
+  api('/api/me').then(async user => {
+    loadAdultPreference(user.user_id);
+    if (typeof user.shikimori_url === 'string' && user.shikimori_url.startsWith('https://')) {
+      state.shikimoriUrl = user.shikimori_url.replace(/\/$/, '');
+      document.documentElement.dataset.shikimoriUrl = state.shikimoriUrl;
+    }
+    const params = new URLSearchParams(location.search); const seriesId = Number(params.get('series_id')); const episodeId = Number(params.get('episode_id')); if (seriesId) { const opened = await details(seriesId); if (opened && episodeId && state.selected.episodes.some(item => item.id === episodeId)) await selectEpisode(episodeId); } else await home(); }).catch(error => { root.innerHTML = `<p class="error">${esc(error.message)}${initData ? '' : '<br>Откройте страницу из Telegram.'}</p>`; });
 })();

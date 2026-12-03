@@ -28,6 +28,7 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from .api import APIError, Anime365, number, title
+from .episodes import availability_episode, extra_badge, is_extra_episode, order_episodes
 from .store import HENTAI_SERIES_OFFSET
 from .downloads import DownloadManager
 from .http import HTTPClient
@@ -377,30 +378,17 @@ def _caught_up(item):
     return seen is not None and latest is not None and seen >= latest
 
 
-_EXTRA_EPISODE = re.compile(
-    r"trailer|трейлер|special|спешл|preview|\bpv\b|\bcm\b|music|opening|ending|recap",
-    re.IGNORECASE,
-)
-
-
-def _is_story_episode(episode):
-    """Trailers, PVs and specials are not the next episode and do not gate completion."""
-    if not isinstance(episode, dict):
-        return False
-    blob = " ".join(str(episode.get(key) or "") for key in (
-        "episodeType", "type", "episodeFull", "episodeInt", "number", "episodeTitle", "title"))
-    return _EXTRA_EPISODE.search(blob) is None
-
-
-def _story_episodes(rows):
-    story = [row for row in rows or () if _is_story_episode(row)]
-    return story or list(rows or ())
-
-
 def _counted_episodes(rows):
-    """Story episodes that count toward the list total and the last-episode check."""
-    numbered = [row for row in rows or () if str(row.get("id", "")).isdigit()]
-    return _story_episodes(numbered)
+    """Story episodes that count toward the list total and the last-episode check.
+
+    Empty Anime365 «Другой» rows are dropped, and a trailer does not count.
+    """
+    ordered = order_episodes(rows)
+    story = [row for row in ordered if str(row.get("id", "")).isdigit() and not is_extra_episode(row)]
+    if story:
+        return story
+    numbered = [row for row in ordered if str(row.get("id", "")).isdigit()]
+    return numbered or ordered
 
 
 def _positive_external_id(value):
@@ -444,14 +432,18 @@ def _pick_shikimori_search(rows, title, year):
 
 def _episode_payload(episode, watched_id, watched_number):
     episode_id = int(episode["id"])
+    extra = is_extra_episode(episode)
     seen = _episode_index(watched_number)
     current = _episode_index(episode.get("episodeInt") or episode.get("episodeFull"))
-    watched = episode_id == watched_id or (seen is not None and current is not None and current <= seen)
+    # A trailer numbered 1 is not "watched" just because episode 1 was.
+    watched = episode_id == watched_id or (
+        not extra and seen is not None and current is not None and current <= seen)
     return {
         "id": episode_id,
-        "number": str(episode.get("episodeFull") or episode.get("episodeInt") or "?"),
+        "number": extra_badge(episode) if extra else str(episode.get("episodeFull") or episode.get("episodeInt") or "?"),
         "title": str(episode.get("episodeTitle") or ""),
         "type": str(episode.get("episodeType") or "tv"),
+        "extra": extra,
         "watched": watched,
     }
 
@@ -488,7 +480,7 @@ def _shikimori_title(rate, anime=None):
                or rate.get("title") or f"Shikimori #{rate.get('target_id') or target.get('id') or '?'}")[:500]
 
 
-def _shikimori_public_metadata(anime):
+def _shikimori_public_metadata(anime, base_url=None):
     """Keep only an allow-listed public Shikimori poster URL and small labels."""
     if not isinstance(anime, dict):
         return {"poster_url": None, "shikimori_kind": None, "shikimori_aired_on": None}
@@ -497,14 +489,20 @@ def _shikimori_public_metadata(anime):
     value = poster_data.get("previewUrl") or image.get("preview")
     parts = urlsplit(value) if isinstance(value, str) else None
     poster = None
-    if parts and ".." not in parts.path and "missing_" not in parts.path:
-        if not parts.scheme and not parts.netloc and parts.path.startswith("/system/animes/"):
-            poster = "https://shikimori.one" + parts.path
-        elif parts.scheme == "https" and parts.netloc in {"shikimori.one", "shikimori.io"} \
-                and parts.path.startswith("/uploads/poster/animes/"):
-            poster = f"https://{parts.netloc}{parts.path}"
+    base = urlsplit((base_url or _shikimori_public_metadata.base_url).rstrip("/"))
+    allowed = {host for host in (base.hostname, "shikimori.io", "shikimori.one") if host}
+    image_path = parts.path if parts else ""
+    known_image = image_path.startswith("/system/animes/") or image_path.startswith("/uploads/poster/animes/")
+    if parts and ".." not in image_path and "missing_" not in image_path and known_image:
+        if not parts.scheme and not parts.netloc:
+            poster = f"{base.scheme}://{base.netloc}{image_path}"
+        elif parts.scheme == "https" and parts.hostname in allowed:
+            poster = f"https://{parts.netloc}{image_path}"
     return {"poster_url": poster, "shikimori_kind": str(anime.get("kind") or "")[:32] or None,
             "shikimori_aired_on": str(anime.get("aired_on") or "")[:32] or None}
+
+
+_shikimori_public_metadata.base_url = "https://shikimori.io"
 
 
 def _shikimori_timestamp(value):
@@ -621,6 +619,7 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
         mal = MyAnimeList(config.mal_client_id)
 
     app = FastAPI(title="ani365 Mini App", docs_url=None, redoc_url=None)
+    _shikimori_public_metadata.base_url = config.shikimori_url
     app.state.store = store
     app.state.anime = anime
     app.state.hentai = hentai
@@ -687,7 +686,7 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
         seed_dev_user(store, config.owner_id, dev_bundle)
     else:
         app.state.shikimori = Shikimori(config.shikimori_client_id, config.shikimori_client_secret,
-                                        config.shikimori_redirect_uri)
+                                        config.shikimori_redirect_uri, base_url=config.shikimori_url)
     if config.dev_llm == "mock":
         recommendation_clients = {"openai": FixtureLLM("openai"), "xai": FixtureLLM("xai")}
     else:
@@ -704,7 +703,7 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
                 timeout=config.recommendation_llm_timeout),
         }
     app.state.recommendations = RecommendationService(
-        store, anime, FixtureCatalog(dev_bundle) if config.dev_fixtures else ShikimoriCatalog(),
+        store, anime, FixtureCatalog(dev_bundle) if config.dev_fixtures else ShikimoriCatalog(base_url=config.shikimori_url),
         recommendation_clients, daily_limit=config.recommendation_daily_limit,
         candidate_limit=config.recommendation_candidate_limit, anime_url=config.anime_url)
     app.state.recommendation_tasks = {}
@@ -1299,7 +1298,8 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
         response.set_cookie("ani365_mini_session", app.state.sessions.create(user_id),
                             max_age=SESSION_MAX_AGE, httponly=True, secure=config.web_cookie_secure,
                             samesite="strict", path="/")
-        return {"user_id": user_id, "anime365_connected": bool(config.anime_token)}
+        return {"user_id": user_id, "anime365_connected": bool(config.anime_token),
+                "shikimori_url": config.shikimori_url}
 
     @app.get("/api/seasonal")
     async def seasonal(user_id=Depends(authenticated_user)):
@@ -1714,7 +1714,9 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
         episode = next((row for row in rows if int(row.get("id", 0)) == episode_id), None)
         if episode is None:
             raise HTTPException(422, "Выбранная серия больше недоступна.")
-        store.update_available(user_id, series_id, rows[-1])
+        latest = availability_episode(rows)
+        if latest:
+            store.update_available(user_id, series_id, latest)
         episode_number = str(episode.get("episodeFull") or episode.get("episodeInt") or "?")
         result = store.record_playback_progress(
             user_id, series_id, episode_id, 0, 0, episode_number, ended=True,
@@ -2106,7 +2108,7 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
             item["poster_url"] = poster_proxy_url(user_id, item.get("poster_url"))
         try:
             source, _token, upstream_series_id, _provider = source_for_series(series_id)
-            episodes = await source.episodes(upstream_series_id)
+            episodes = order_episodes(await source.episodes(upstream_series_id))
         except APIError as exc:
             _api_error(exc)
         progress = store.playback_progress(user_id, series_id)
@@ -2121,7 +2123,7 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
             raise HTTPException(404, "Anime is not in your library.")
         try:
             source, _token, upstream_series_id, _provider = source_for_series(series_id)
-            rows = await source.episodes(upstream_series_id)
+            rows = order_episodes(await source.episodes(upstream_series_id))
         except APIError as exc:
             _api_error(exc)
         item = store.get_watchlist(user_id, series_id)
@@ -2201,8 +2203,9 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
             user_id, payload.series_id, payload.episode_id, payload.position_seconds,
             payload.duration_seconds, str(episode.get("episodeFull") or episode.get("episodeInt") or "?"),
             ended=payload.ended, completion_threshold=config.playback_completion_threshold)
-        if result and result["completed"]:
-            store.update_available(user_id, payload.series_id, rows[-1])
+        latest = availability_episode(rows)
+        if result and result["completed"] and latest:
+            store.update_available(user_id, payload.series_id, latest)
         if result and result["completed"] and not is_hentai_series(payload.series_id):
             # Keep local playback durable even when Shikimori is temporarily
             # unavailable. The task catches all expected remote failures.
