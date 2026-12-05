@@ -123,16 +123,17 @@ function parseHTML(html, doc) {
   return roots;
 }
 
-function libraryPayload(list, episodes) {
+function libraryPayload(list, episodes, playback, nextId) {
   return {
     item: {series_id: 55, title: 'Edgerunners', year: 2022, series_type: 'ONA', provider: 'anime365', shikimori_status: list.status || null},
-    playback: null,
+    playback: playback || null,
+    next_episode_id: nextId || null,
     episodes: episodes || [{id: 1, number: '1', watched: true}, {id: 2, number: '2', watched: false}],
     list,
   };
 }
 
-async function boot(list, failPatch, refreshList, episodes) {
+async function boot(list, failPatch, refreshList, episodes, playback, nextId) {
   const doc = {notify() {}};
   const root = new MiniElement('div', doc);
   root.attrs.id = 'app';
@@ -160,7 +161,7 @@ async function boot(list, failPatch, refreshList, episodes) {
         return {ok: true, status: 200, json: async () => ({...list, ...(refreshList || {}), stale: Boolean((refreshList || {}).stale)})};
       }
       if (url.startsWith('/api/library/55') && (options.method || 'GET') === 'GET') {
-        return {ok: true, status: 200, json: async () => libraryPayload(list, episodes)};
+        return {ok: true, status: 200, json: async () => libraryPayload(list, episodes, playback, nextId)};
       }
       if (url.includes('/shikimori-list') && failPatch) {
         return {ok: false, status: 401, json: async () => ({detail: 'Сессия Shikimori истекла. Подключите аккаунт снова.'})};
@@ -239,6 +240,28 @@ test('the main button skips a trailer and counts story episodes', async () => {
   assert.match(root.querySelector('#play-title').textContent, /Смотреть серию 1/);
   assert.doesNotMatch(root.querySelector('#play-title').textContent, /Трейлер/);
   assert.match(root.innerHTML, /0 из 1/);
+  assert.match(root.innerHTML, /1 серия/);
+  assert.doesNotMatch(root.innerHTML, /1–2/);
+});
+
+test('the watch button names the next unwatched episode, not the watched playback one', async () => {
+  const episodes = [
+    {id: 1, number: '1 серия', type: 'tv', watched: true},
+    {id: 2, number: '2 серия', type: 'tv', watched: true},
+    {id: 3, number: '3 серия', type: 'tv', watched: false},
+  ];
+  const {root} = await boot(
+    {connected: true, linked: true, status: 'watching', score: 7, episodes: 2, total: 3, progress: 2},
+    false,
+    null,
+    episodes,
+    {episode_id: 2, translation_id: 9, quality: 1080},
+    3,
+  );
+  assert.match(root.querySelector('#play-title').textContent, /Смотреть серию 3/);
+  assert.doesNotMatch(root.querySelector('#play-title').textContent, /серию 2/);
+  assert.match(root.innerHTML, /2 из 3/);
+  assert.match(root.innerHTML, /2 \/ 3/);
 });
 
 test('a failed list save keeps the editor and shows the error', async () => {

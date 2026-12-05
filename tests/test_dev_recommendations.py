@@ -116,6 +116,12 @@ class DevPipelineTests(unittest.TestCase):
         self.assertEqual(body["sources"]["openai"]["pick"]["items"][0]["title"],
                          report["openai_ok"]["titles"][0])
         self.assertEqual(body["sources"]["openai"]["job"]["state"], "failed")
+        with TestClient(app) as client:
+            library = client.get("/api/library")
+        self.assertEqual(library.status_code, 200)
+        self.assertIn("items", library.json())
+        self.assertIsInstance(body["median_score"], int)
+        self.assertGreaterEqual(body["median_score"], 1)
 
     def test_real_model_clients_stay_when_the_mock_is_off(self):
         env = _base(DEV_AUTH="1", DEV_FIXTURES="1", DATA_DIR=self.temp.name, MEDIA_DIR=self.temp.name)

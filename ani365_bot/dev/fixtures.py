@@ -279,6 +279,10 @@ class FixtureShikimori:
                                      "kind": card["kind"], "status": card["status"]}
         return found
 
+    async def posters(self, anime_ids):
+        del anime_ids
+        return {}
+
     async def anime(self, anime_id):
         card = self.bundle["cards"].get(str(anime_id))
         return {"id": card["id"], "russian": card["title"], "name": card["title"]} if card else {"id": anime_id}
