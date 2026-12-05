@@ -11,6 +11,26 @@ function extract(start, end, context) {
   return context;
 }
 
+test('episode labels are not doubled and the play target is the next unwatched story episode', () => {
+  const context = {
+    episodeNumberValue(value) {
+      const match = String(value ?? '').match(/(\d+(?:[.,]\d+)?)/);
+      return match ? Number(match[1].replace(',', '.')) : 0;
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(source.slice(source.indexOf('  function shortNumber('), source.indexOf('  const navItems')), context);
+  const episodes = [
+    {id: 1, number: '1 серия', type: 'tv', watched: true},
+    {id: 2, number: '2 серия', type: 'tv', watched: true},
+    {id: 3, number: '3 серия', type: 'tv', watched: false},
+  ];
+  assert.equal(context.playTarget(episodes, {episode_id: 2}, 3).id, 3);
+  assert.equal(context.formatEpisode('2 серия'), '2 серия');
+  assert.equal(context.formatEpisode('2'), 'Серия 2');
+  assert.equal(context.seriesCountLabel(12), '12 серий');
+});
+
 test('opening an update selects its concrete episode after details load', async () => {
   const calls = [];
   const context = extract('  async function openNewEpisode(', '  function cards(', {
@@ -85,7 +105,8 @@ test('home shows released episodes above the queue and opens the updates library
   await context.home();
   assert.equal((context.root.innerHTML.match(/data-new-series=/g) || []).length, 3);
   assert.match(context.root.innerHTML, /data-new-episode="701".*Тайтл.*7 серия/);
-  assert.ok(context.root.innerHTML.indexOf('Вышло сегодня') < context.root.innerHTML.indexOf('Смотрю'));
+  assert.match(context.root.innerHTML, /Вышло сегодня/);
+  assert.doesNotMatch(context.root.innerHTML, /Смотрю/);
   updatesButton.onclick({type: 'click'});
   assert.deepEqual(calls, [[true]]);
 });

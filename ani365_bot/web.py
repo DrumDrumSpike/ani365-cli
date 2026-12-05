@@ -911,7 +911,7 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
             try:
                 graphql = (await app.state.shikimori.posters([rate["external_anime_id"]])).get(
                     rate["external_anime_id"])
-            except ShikimoriError:
+            except Exception:
                 graphql = None
             graphql_public = _shikimori_public_metadata(graphql)
             public["poster_url"] = graphql_public["poster_url"] or public["poster_url"]
@@ -954,7 +954,7 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
         if missing_posters:
             try:
                 graphql_posters = await app.state.shikimori.posters(missing_posters)
-            except ShikimoriError:
+            except Exception:
                 LOG.info("Shikimori GraphQL poster backfill unavailable (user=%s count=%s)",
                          user_id, len(missing_posters))
             if not isinstance(graphql_posters, dict):
@@ -1219,6 +1219,7 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
                 "mood": {"chips": mood["chips"], "note": mood["note"], "key": mood["key"],
                          "label": mood["label"]},
                 "shikimori_configured": bool(app.state.shikimori.configured),
+                "median_score": store.median_shikimori_score(user_id) or 7,
                 "continuations": store.recommendation_continuations(user_id),
                 "continuations_refreshing": bool(refreshing and not refreshing.done()),
                 "sources": sources}
@@ -1655,11 +1656,21 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
                   else metadata.get(item["series_id"], {}))} for item in store.recent_playback(user_id)
                   if item["series_id"] in active_ids
                   and item["playback"]["episode_id"] != item["last_watched_episode_id"]]
-        new_episodes = [item for item in active
-                        if item["last_watched_episode_id"] and item["last_available_episode_id"]
-                        and _episode_index(item["last_available_episode_number"]) is not None]
+        new_episodes = [item for item in active if item.get("unseen_release")]
+        connected = store.external_account_status(user_id, "shikimori")["connected"]
+        unlinked = []
+        if connected:
+            unlinked = [{
+                "external_rate_id": row["external_rate_id"],
+                "external_anime_id": row["external_anime_id"],
+                "title": row["title"],
+                "status": row["status"],
+                "score": row["score"],
+                "episodes": row["episodes"],
+            } for row in store.external_user_rates(user_id, "shikimori", linked=False, limit=40)]
         return {"items": active, "continue": recent, "new_episodes": new_episodes,
-                "groups": groups, "hentai_items": hentai_items}
+                "groups": groups, "hentai_items": hentai_items,
+                "shikimori_connected": connected, "unlinked": unlinked}
 
     @app.post("/api/library")
     async def add_library(payload: AddLibraryRequest, user_id=Depends(authenticated_user)):
@@ -2112,11 +2123,31 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
             episodes = order_episodes(await source.episodes(upstream_series_id))
         except APIError as exc:
             _api_error(exc)
+        store.clear_unseen_release(user_id, series_id)
         progress = store.playback_progress(user_id, series_id)
         watched_id, watched_number = item.get("last_watched_episode_id"), item.get("last_watched_episode_number")
         episode_rows = [_episode_payload(row, watched_id, watched_number) for row in episodes]
+        list_state = _list_payload(user_id, series_id, len(_counted_episodes(episodes)))
+        local_through = _episode_index(watched_number) or 0
+        remote_through = int(list_state["episodes"] or 0) if list_state["linked"] else 0
+        through = max(remote_through, local_through)
+        for row, payload in zip(episodes, episode_rows):
+            if payload["extra"] or not through:
+                continue
+            current = _episode_index(row.get("episodeInt") or row.get("episodeFull") or payload["number"])
+            if current is not None and current <= through and current == int(current):
+                payload["watched"] = True
+        story = [payload for payload in episode_rows if not payload["extra"]]
+        whole = [payload for payload in story
+                 if (_episode_index(payload["number"]) or 0) == int(_episode_index(payload["number"]) or 0)]
+        resume = next((payload for payload in story
+                       if progress and progress.get("episode_id") == payload["id"] and not payload["watched"]), None)
+        nxt = next((payload for payload in story if not payload["watched"]), story[-1] if story else None)
+        target = resume or nxt
+        list_state["progress"] = through
         return {"item": item, "playback": progress, "episodes": episode_rows,
-                "list": _list_payload(user_id, series_id, len(_counted_episodes(episodes)))}
+                "list": list_state, "next_episode_id": target["id"] if target else None,
+                "story_count": len(whole)}
 
     @app.get("/api/series/{series_id}/episodes")
     async def episodes(series_id: int, user_id=Depends(authenticated_user)):

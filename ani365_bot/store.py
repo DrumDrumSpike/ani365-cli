@@ -6,11 +6,11 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from .episodes import is_extra_episode
+from .episodes import episode_sort_value, is_extra_episode
 
 
 HENTAI_SERIES_OFFSET = 1_000_000_000_000
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 
 class StateError(ValueError):
@@ -31,6 +31,7 @@ class Store:
         "last_available_episode_id", "last_available_episode_number",
         "notifications_enabled", "notification_mode", "notification_baselined",
         "last_notified_episode_id", "last_notified_episode_number",
+        "unseen_release",
     )
     _NOTIFICATION_MODES = {
         "any": "any",
@@ -180,6 +181,11 @@ class Store:
             with self.db:
                 self._create_v20()
                 self.db.execute("PRAGMA user_version = 20")
+            version = 20
+        if version < 21:
+            with self.db:
+                self._create_v21()
+                self.db.execute("PRAGMA user_version = 21")
 
     def _create_v20(self):
         """Remember the studio and quality chosen for a series, not one episode id."""
@@ -196,6 +202,17 @@ class Store:
             self.db.execute("ALTER TABLE playback_progress ADD COLUMN preference_studio TEXT")
         if "preference_quality" not in columns:
             self.db.execute("ALTER TABLE playback_progress ADD COLUMN preference_quality INTEGER")
+
+    def _create_v21(self):
+        """Remember that a newer episode arrived after the user last opened the title."""
+        exists = self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='watchlist'").fetchone()
+        if not exists:
+            return
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(watchlist)")}
+        if "unseen_release" not in columns:
+            self.db.execute(
+                "ALTER TABLE watchlist ADD COLUMN unseen_release INTEGER NOT NULL DEFAULT 0")
 
     def seasonal_snapshot(self):
         row = self.db.execute("SELECT payload FROM seasonal_catalog WHERE id=1").fetchone()
@@ -719,6 +736,25 @@ class Store:
     def _dicts(cursor):
         names = [column[0] for column in cursor.description]
         return [dict(zip(names, row)) for row in cursor.fetchall()]
+
+    def clear_unseen_release(self, user_id, series_id):
+        user_id = self._positive_id(user_id, "user_id")
+        series_id = self._positive_id(series_id, "series_id")
+        with self.db:
+            self.db.execute(
+                "UPDATE watchlist SET unseen_release=0 WHERE user_id=? AND series_id=?",
+                (user_id, series_id))
+
+    def median_shikimori_score(self, user_id):
+        """Personal midpoint of saved scores. Callers use 7 when this is empty."""
+        scores = sorted(int(row["score"]) for row in self.external_user_rates(
+            user_id, "shikimori", limit=5000) if row.get("score"))
+        if not scores:
+            return None
+        middle = len(scores) // 2
+        if len(scores) % 2:
+            return scores[middle]
+        return int(round((scores[middle - 1] + scores[middle]) / 2))
 
     def _watchlist_dict(self, row):
         if row is None:
@@ -2404,16 +2440,21 @@ class Store:
         latest = self._episode(marker) if marker else (episodes[-1] if episodes else None)
         with self.db:
             rows = self.db.execute("""
-                SELECT user_id, notifications_enabled, notification_baselined
+                SELECT user_id, notifications_enabled, notification_baselined,
+                       last_available_episode_number
                 FROM watchlist WHERE series_id=?
             """, (series_id,)).fetchall()
-            for user_id, enabled, baselined in rows:
+            new_index = episode_sort_value({"episodeFull": latest[1]}) if latest else None
+            for user_id, enabled, baselined, previous_number in rows:
                 if latest:
+                    previous = episode_sort_value({"episodeFull": previous_number}) if previous_number else None
+                    increased = previous is not None and new_index is not None and new_index > previous
                     self.db.execute("""
                         UPDATE watchlist
-                        SET last_available_episode_id=?, last_available_episode_number=?
+                        SET last_available_episode_id=?, last_available_episode_number=?,
+                            unseen_release=CASE WHEN ? THEN 1 ELSE unseen_release END
                         WHERE user_id=? AND series_id=?
-                    """, (latest[0], latest[1], user_id, series_id))
+                    """, (latest[0], latest[1], int(increased), user_id, series_id))
                 if not enabled:
                     continue
                 if not baselined:

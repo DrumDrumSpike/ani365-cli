@@ -1212,9 +1212,17 @@ variants/720.m3u8?signature=private
     def test_library_new_episodes_uses_cached_watcher_data_for_owner_only(self):
         self.store.add_watchlist(42, 55, "Title")
         self.store.update_progress(42, 55, {"id": 700, "episodeFull": "7"})
-        self.store.update_available(42, 55, {"id": 701, "episodeFull": "8"})
+        self.store.update_available(42, 55, {"id": 700, "episodeFull": "7"})
+        payload = self.client.get("/api/library", headers=self.headers(42)).json()
+        self.assertEqual(payload["new_episodes"], [])
+        self.store.observe_episodes(55, [{"id": 700, "episodeFull": "7 серия"},
+                                         {"id": 701, "episodeFull": "8 серия"}])
         payload = self.client.get("/api/library", headers=self.headers(42)).json()
         self.assertEqual([item["series_id"] for item in payload["new_episodes"]], [55])
+        opened = self.client.get("/api/library/55", headers=self.headers(42))
+        self.assertEqual(opened.status_code, 200)
+        payload = self.client.get("/api/library", headers=self.headers(42)).json()
+        self.assertEqual(payload["new_episodes"], [])
         self.store.add_allowed_user(7, owner_id=42)
         self.assertEqual(self.client.get("/api/library", headers=self.headers(7)).json()["new_episodes"], [])
 
@@ -1256,6 +1264,8 @@ variants/720.m3u8?signature=private
         self.assertFalse(by_number["6.5 серия"]["watched"])
         self.assertTrue(by_number["Трейлер"]["extra"])
         self.assertFalse(by_number["Трейлер"]["watched"])
+        self.assertFalse(by_number["6.5 серия"]["watched"])
+        self.assertEqual(card.json()["story_count"], 12)
         self.assertNotIn("Другой", " ".join(row["number"] for row in rows))
 
     def test_completed_shikimori_titles_are_in_library_but_not_active_sections(self):
@@ -1273,6 +1283,61 @@ variants/720.m3u8?signature=private
         self.assertEqual(payload["continue"], [])
         self.assertEqual(payload["new_episodes"], [])
         self.assertEqual([item["series_id"] for item in payload["groups"]["completed"]], [55])
+
+    def test_card_uses_one_progress_and_the_next_unwatched_episode(self):
+        self.store.add_watchlist(42, 55, "Title")
+        self.store.update_progress(42, 55, {"id": 2, "episodeFull": "2 серия"})
+        self.store.record_playback_progress(42, 55, {"id": 2, "episodeFull": "2 серия"}, 20, 100)
+        self.store.save_external_account(42, "shikimori", "access", "refresh", time.time() + 3600, "123")
+        self.store.import_external_rates(42, "shikimori", [{
+            "external_rate_id": "50", "external_anime_id": "700", "status": "watching",
+            "episodes": 2, "score": 7, "title": "Title",
+        }])
+        self.store.link_external_user_rate(42, "shikimori", "50", 55)
+        self.anime.episodes = AsyncMock(return_value=[
+            {"id": 1, "episodeFull": "1 серия", "episodeInt": 1, "episodeType": "tv"},
+            {"id": 2, "episodeFull": "2 серия", "episodeInt": 2, "episodeType": "tv"},
+            {"id": 3, "episodeFull": "3 серия", "episodeInt": 3, "episodeType": "tv"},
+            {"id": 9, "episodeFull": "Трейлер", "episodeInt": 0, "episodeType": "preview"},
+        ])
+        card = self.client.get("/api/library/55", headers=self.headers(42))
+        self.assertEqual(card.status_code, 200)
+        body = card.json()
+        by_number = {row["number"]: row for row in body["episodes"]}
+        self.assertTrue(by_number["1 серия"]["watched"])
+        self.assertTrue(by_number["2 серия"]["watched"])
+        self.assertFalse(by_number["3 серия"]["watched"])
+        self.assertFalse(by_number["Трейлер"]["watched"])
+        self.assertEqual(body["next_episode_id"], 3)
+        self.assertEqual(body["list"]["progress"], 2)
+        self.assertEqual(body["story_count"], 3)
+
+    def test_library_survives_a_shikimori_client_without_posters(self):
+        self.store.add_watchlist(42, 55, "Title")
+        self.store.save_external_account(42, "shikimori", "access", "refresh", time.time() + 3600, "123")
+        self.store.import_external_rates(42, "shikimori", [{
+            "external_rate_id": "50", "external_anime_id": "700", "status": "watching",
+            "episodes": 1, "title": "Title",
+        }])
+        self.store.link_external_user_rate(42, "shikimori", "50", 55)
+
+        class BareShikimori:
+            async def animes(self, anime_ids):
+                return {}
+
+        self.app.state.shikimori = BareShikimori()
+        response = self.client.get("/api/library", headers=self.headers(42))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["shikimori_connected"], True)
+
+    def test_median_score_uses_personal_scores_and_falls_back_when_empty(self):
+        self.assertIsNone(self.store.median_shikimori_score(42))
+        self.store.import_external_rates(42, "shikimori", [
+            {"external_rate_id": "1", "external_anime_id": "1", "status": "completed", "score": 6, "title": "A"},
+            {"external_rate_id": "2", "external_anime_id": "2", "status": "completed", "score": 8, "title": "B"},
+            {"external_rate_id": "3", "external_anime_id": "3", "status": "completed", "score": 9, "title": "C"},
+        ])
+        self.assertEqual(self.store.median_shikimori_score(42), 8)
 
 
 if __name__ == "__main__":
