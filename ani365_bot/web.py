@@ -32,7 +32,7 @@ from .continuation import (
     choose_quality, match_translation, quality_reason, translation_studio,
     unavailable_reason,
 )
-from .episodes import availability_episode, extra_badge, is_extra_episode, order_episodes
+from .episodes import availability_episode, extra_badge, is_extra_episode, order_episodes, whole_story_episodes
 from .store import HENTAI_SERIES_OFFSET
 from .downloads import DownloadManager
 from .http import HTTPClient
@@ -383,11 +383,16 @@ def _caught_up(item):
 
 
 def _counted_episodes(rows):
-    """Story episodes that count toward the list total and the last-episode check.
+    """Whole story episodes that count toward the list total and completion.
 
-    Empty Anime365 «Другой» rows are dropped, and a trailer does not count.
+    A fractional episode such as 6.5, a trailer, a PV, a special and an empty
+    «Другой» row do not count. When a title has no whole-numbered story
+    episode, the previous story list is kept so an unusual page still has a total.
     """
     ordered = order_episodes(rows)
+    whole = [row for row in whole_story_episodes(ordered) if str(row.get("id", "")).isdigit()]
+    if whole:
+        return whole
     story = [row for row in ordered if str(row.get("id", "")).isdigit() and not is_extra_episode(row)]
     if story:
         return story
@@ -1763,13 +1768,39 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
         status = 401 if code == "unauthorized" else 429 if code == "rate_limited" else 422 if code == "invalid" else 502
         raise HTTPException(status, str(exc)) from None
 
-    async def _series_episode_total(series_id):
+    def _known_shikimori_episodes(user_id, series_id):
+        """Official episode count already stored for this title, when Shikimori has one."""
+        rate = store.external_rate_for_series(user_id, "shikimori", series_id)
+        anime_id = (rate or {}).get("external_anime_id")
+        if not anime_id:
+            anime_id = store.external_ids_for_series("shikimori", [series_id]).get(series_id)
+        if not anime_id:
+            anime_id = store.external_ids_for_series("mal", [series_id]).get(series_id)
+        if not anime_id:
+            return None
+        cached = store.cached_shikimori_anime(
+            [anime_id], now=time.time(), max_age=10 * 365 * 24 * 60 * 60)
+        card = cached.get(str(anime_id)) or {}
+        try:
+            total = int(card.get("episodes") or 0)
+        except (TypeError, ValueError):
+            return None
+        return total if total > 0 else None
+
+    def _capped_episode_total(rows, user_id, series_id):
+        total = len(_counted_episodes(rows))
+        known = _known_shikimori_episodes(user_id, series_id)
+        if known and total:
+            return min(total, known)
+        return total
+
+    async def _series_episode_total(series_id, user_id):
         try:
             source, _token, upstream_series_id, _provider = source_for_series(series_id)
             rows = await source.episodes(upstream_series_id)
         except APIError as exc:
             _api_error(exc)
-        return len(_counted_episodes(rows))
+        return _capped_episode_total(rows, user_id, series_id)
 
     LIST_REFRESH_SECONDS = 45
     LIST_STALE_SECONDS = 30
@@ -1925,7 +1956,7 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
         if not any((payload.status, payload.score is not None, payload.episodes is not None,
                     payload.remove, payload.mark_all_watched)):
             raise HTTPException(422, "Нечего сохранять.")
-        total = await _series_episode_total(series_id)
+        total = await _series_episode_total(series_id, user_id)
         episodes = payload.episodes
         status = payload.status
         if payload.mark_all_watched:
@@ -2127,7 +2158,8 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
         progress = store.playback_progress(user_id, series_id)
         watched_id, watched_number = item.get("last_watched_episode_id"), item.get("last_watched_episode_number")
         episode_rows = [_episode_payload(row, watched_id, watched_number) for row in episodes]
-        list_state = _list_payload(user_id, series_id, len(_counted_episodes(episodes)))
+        list_total = _capped_episode_total(episodes, user_id, series_id)
+        list_state = _list_payload(user_id, series_id, list_total)
         local_through = _episode_index(watched_number) or 0
         remote_through = int(list_state["episodes"] or 0) if list_state["linked"] else 0
         through = max(remote_through, local_through)
@@ -2138,8 +2170,6 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
             if current is not None and current <= through and current == int(current):
                 payload["watched"] = True
         story = [payload for payload in episode_rows if not payload["extra"]]
-        whole = [payload for payload in story
-                 if (_episode_index(payload["number"]) or 0) == int(_episode_index(payload["number"]) or 0)]
         resume = next((payload for payload in story
                        if progress and progress.get("episode_id") == payload["id"] and not payload["watched"]), None)
         nxt = next((payload for payload in story if not payload["watched"]), story[-1] if story else None)
@@ -2147,7 +2177,7 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
         list_state["progress"] = through
         return {"item": item, "playback": progress, "episodes": episode_rows,
                 "list": list_state, "next_episode_id": target["id"] if target else None,
-                "story_count": len(whole)}
+                "story_count": list_total}
 
     @app.get("/api/series/{series_id}/episodes")
     async def episodes(series_id: int, user_id=Depends(authenticated_user)):

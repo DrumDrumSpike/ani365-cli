@@ -1266,6 +1266,7 @@ variants/720.m3u8?signature=private
         self.assertFalse(by_number["Трейлер"]["watched"])
         self.assertFalse(by_number["6.5 серия"]["watched"])
         self.assertEqual(card.json()["story_count"], 12)
+        self.assertEqual(card.json()["list"]["total"], 12)
         self.assertNotIn("Другой", " ".join(row["number"] for row in rows))
 
     def test_completed_shikimori_titles_are_in_library_but_not_active_sections(self):
@@ -1338,6 +1339,39 @@ variants/720.m3u8?signature=private
             {"external_rate_id": "3", "external_anime_id": "3", "status": "completed", "score": 9, "title": "C"},
         ])
         self.assertEqual(self.store.median_shikimori_score(42), 8)
+
+    def test_mark_all_watched_sends_whole_story_count_for_mushoku(self):
+        from test_episodes import MUSHOKU_PART_2
+        self.store.add_watchlist(42, 24177, "Реинкарнация безработного")
+        self.store.save_external_account(42, "shikimori", "access", "refresh", time.time() + 3600, "123")
+        self.store.import_external_rates(42, "shikimori", [{
+            "external_rate_id": "50", "external_anime_id": "41084", "status": "watching",
+            "episodes": 2, "score": 8, "title": "Реинкарнация безработного",
+        }])
+        self.store.link_external_user_rate(42, "shikimori", "50", 24177)
+        self.anime.episodes = AsyncMock(return_value=list(MUSHOKU_PART_2))
+        shikimori = type("Shikimori", (), {})()
+        shikimori.update_user_rate = AsyncMock()
+        self.app.state.shikimori = shikimori
+        marked = self.client.patch("/api/library/24177/shikimori-list", headers=self.headers(42),
+                                   json={"mark_all_watched": True, "episodes": 13})
+        self.assertEqual(marked.status_code, 200)
+        self.assertEqual(marked.json()["episodes"], 12)
+        self.assertEqual(marked.json()["status"], "completed")
+        self.assertEqual(marked.json()["total"], 12)
+        self.assertEqual(shikimori.update_user_rate.await_args.kwargs["episodes"], 12)
+        self.assertNotEqual(shikimori.update_user_rate.await_args.kwargs["episodes"], 13)
+        self.store.save_shikimori_anime([{"id": "41084", "episodes": 12}], now=time.time())
+        longer = list(MUSHOKU_PART_2) + [
+            {"id": 300001, "episodeType": "tv", "episodeInt": 13, "episodeFull": "13 серия"},
+        ]
+        self.anime.episodes = AsyncMock(return_value=longer)
+        shikimori.update_user_rate.reset_mock()
+        capped = self.client.patch("/api/library/24177/shikimori-list", headers=self.headers(42),
+                                   json={"mark_all_watched": True, "episodes": 13})
+        self.assertEqual(capped.status_code, 200)
+        self.assertEqual(capped.json()["episodes"], 12)
+        self.assertEqual(shikimori.update_user_rate.await_args.kwargs["episodes"], 12)
 
 
 if __name__ == "__main__":

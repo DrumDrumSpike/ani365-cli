@@ -896,7 +896,8 @@
     const listOff = list.connected ? '' : 'disabled';
     const listStatuses = [['planned','Запланировано'],['watching','Смотрю'],['rewatching','Пересматриваю'],['completed','Просмотрено'],['on_hold','Отложено'],['dropped','Брошено']].map(([value, label]) => `<button type="button" class="chip${list.status === value ? ' selected' : ''}" data-list-status="${value}" ${listOff}>${label}</button>`).join('');
     const listScores = [1,2,3,4,5,6,7,8,9,10].map(score => `<button type="button" class="chip${Number(list.score) === score ? ' selected' : ''}" data-list-score="${score}" ${listOff}>${score}</button>`).join('');
-    const listTotal = Number(list.total) || storyTotal;
+    const remoteTotal = Number(list.total) || 0;
+    const listTotal = storyTotal && remoteTotal ? Math.min(storyTotal, remoteTotal) : (storyTotal || remoteTotal);
     const listCount = list.linked && list.progress != null ? Number(list.progress) : (Number(list.episodes) || 0);
     const localNote = list.connected && !list.linked ? '<p class="t-small" id="list-local" style="padding:0 16px 8px">Только в боте, нет на Shikimori. Сохранится при следующем изменении.</p>' : '';
     const listEditor = `<div class="section-label" style="margin-top:18px">Список Shikimori</div><div class="group" id="list-editor" style="${list.connected ? '' : 'opacity:.6'}"><div class="row" style="flex-wrap:wrap;gap:8px">${listStatuses}<button type="button" class="chip" id="list-remove" ${listOff}>Убрать из списка</button></div><div class="row" style="flex-wrap:wrap;gap:8px">${listScores}<button type="button" class="chip" id="list-clear-score" ${listOff}>Без оценки</button></div><div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="chip" id="list-dec" ${listOff}>−</button><span class="t-h3" id="list-episodes">${esc(listCount)}${listTotal ? ' / ' + esc(listTotal) : ''}</span><button type="button" class="chip" id="list-inc" ${listOff}>+</button><button type="button" class="chip" id="list-all" ${listOff}>Отметить всё просмотренным</button></div>${list.connected ? '' : '<p class="t-small" style="padding:0 16px 8px">Подключите Shikimori в настройках, чтобы менять список.</p>'}${localNote}<p class="t-small" id="list-stale" style="padding:0 16px 4px"></p><p class="t-small" id="list-error" style="color:var(--accent);padding:0 16px 12px"></p></div>`;
@@ -951,7 +952,9 @@
       if (clearScore) clearScore.onclick = () => saveList({score:0});
       const removeList = root.querySelector('#list-remove');
       if (removeList) removeList.onclick = () => saveList({remove:true});
-      const total = Number(listState.total) || storyEpisodes(data.episodes || []).length;
+      const localTotal = Number(data.story_count) || wholeStory(data.episodes || []).length;
+      const remoteTotal = Number(listState.total) || 0;
+      const total = localTotal && remoteTotal ? Math.min(localTotal, remoteTotal) : (localTotal || remoteTotal);
       let shown = Number(listState.episodes) || 0;
       const paintCount = () => { const node = root.querySelector('#list-episodes'); if (node) node.textContent = total ? `${shown} / ${total}` : String(shown); };
       const paintRemoteList = list => {
@@ -973,7 +976,7 @@
       };
       const dec = root.querySelector('#list-dec'); if (dec) dec.onclick = () => changeCount(-1);
       const inc = root.querySelector('#list-inc'); if (inc) inc.onclick = () => changeCount(1);
-      const all = root.querySelector('#list-all'); if (all) all.onclick = () => saveList({mark_all_watched:true});
+      const all = root.querySelector('#list-all'); if (all) all.onclick = () => saveList({mark_all_watched:true, episodes: total});
       if (listState.linked) {
         api(`/api/library/${seriesId}/shikimori-list`).then(fresh => {
           if (listGeneration !== state.listGeneration || state.listEdit || state.view !== 'details') return;

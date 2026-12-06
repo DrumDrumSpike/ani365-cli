@@ -110,6 +110,19 @@ def order_episodes(rows):
     return sorted(story, key=key) + sorted(extras, key=key)
 
 
+def whole_story_episodes(rows):
+    """Story episodes with a whole number. 6.5, trailers and extras do not count."""
+    whole = []
+    for row in order_episodes(rows):
+        if is_extra_episode(row) or is_alternate_episode(row):
+            continue
+        value = episode_sort_value(row)
+        if value is None or value <= 0 or value != int(value):
+            continue
+        whole.append(row)
+    return whole
+
+
 def availability_episode(rows):
     """Last story episode. A trailing trailer is not the newest episode."""
     ordered = order_episodes(rows)
