@@ -76,6 +76,8 @@ button.action.secondary,button.secondary{background:var(--surface);color:var(--t
 .chip{display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 15px;border-radius:var(--r-pill);background:var(--surface);border:1px solid var(--line);color:var(--text);font:500 14px var(--font-ui);white-space:nowrap}
 .chip[aria-pressed="true"],.chip.selected{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:700}
 .chip-row{display:flex;gap:8px;overflow-x:auto;padding:0 var(--page-x) 4px;scrollbar-width:none}
+.chip-row--wrap{flex-wrap:wrap;overflow:visible;row-gap:8px}
+.chip-row--wrap .chip{white-space:normal;height:auto;min-height:38px;text-align:center}
 .chip-row::-webkit-scrollbar{display:none}
 .mood-wrap{display:flex;flex-wrap:wrap;gap:8px}
 .seg{display:flex;padding:3px;border-radius:var(--r-md);background:var(--surface-2);gap:3px}

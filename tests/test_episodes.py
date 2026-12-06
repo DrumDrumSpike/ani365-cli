@@ -1,6 +1,6 @@
 import unittest
 
-from ani365_bot.episodes import availability_episode, order_episodes
+from ani365_bot.episodes import availability_episode, order_episodes, whole_story_episodes
 
 # Anime365 series 24177, «Реинкарнация безработного … Часть 2», returns this
 # shape: empty type=other rows labelled «Другой N серия», then a trailer, then
@@ -41,6 +41,8 @@ class EpisodeOrderTests(unittest.TestCase):
         ])
         self.assertEqual(availability_episode(ordered)["id"], 261705)
         self.assertNotIn("other", {row["episodeType"] for row in ordered})
+        self.assertEqual(len(whole_story_episodes(MUSHOKU_PART_2)), 12)
+        self.assertNotIn(6.5, [row["episodeInt"] for row in whole_story_episodes(MUSHOKU_PART_2)])
 
     def test_a_normal_title_keeps_numeric_order_and_a_real_second_cour(self):
         plain = [
