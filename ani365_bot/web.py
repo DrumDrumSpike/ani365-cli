@@ -249,7 +249,10 @@ class RateLimiter:
         self._buckets = {}
 
     def check(self, user_id, action, limit, window=60):
-        key, now = (int(user_id), action), self.clock()
+        self.check_key((int(user_id), action), limit, window)
+
+    def check_key(self, key, limit, window=60):
+        now = self.clock()
         values = [item for item in self._buckets.get(key, ()) if item > now - window]
         if len(values) >= limit:
             raise HTTPException(429, "Too many requests. Try again shortly.")
@@ -269,6 +272,11 @@ class AddLibraryRequest(BaseModel):
 class NotificationRequest(BaseModel):
     enabled: bool
     mode: str = Field(default="any", pattern="^(any|subtitles|voice)$")
+
+
+class AppPairRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=32)
+    device_name: str = Field(default="", max_length=80)
 
 
 class PlayRequest(BaseModel):
@@ -735,7 +743,14 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
         if config.dev_auth:
             return config.owner_id
         user_id = None
-        if init_data:
+        authorization = request.headers.get("authorization") or ""
+        if authorization[:7].lower() == "bearer ":
+            # Device tokens are accepted only from the header, never from a URL.
+            user_id = store.user_for_app_token(authorization[7:].strip())
+            if user_id is None:
+                raise HTTPException(401, "Нужна авторизация.")
+            request.state.app_token = authorization[7:].strip()
+        elif init_data:
             try:
                 user_id = validate_init_data(init_data, config.bot_token)
             except WebAuthError as exc:
@@ -1299,6 +1314,27 @@ def create_app(config=None, store=None, anime=None, hentai=None, mal=None, *, pr
             raise HTTPException(404, "Not found")
         return FileResponse(config.data_dir / "subtitle-fonts" / font_name,
                             headers={"Cache-Control": "public, max-age=86400"})
+
+    @app.post("/api/app/pair")
+    async def pair_app(payload: AppPairRequest, request: Request):
+        """Exchange a one-time bot code for a device token. No Telegram header."""
+        # The socket peer is the proxy or the client. Forwarded IP headers are
+        # ignored because a caller can spoof them.
+        peer = request.client.host if request.client and request.client.host else "unknown"
+        app.state.limiter.check_key(("app-pair-global",), 30)
+        app.state.limiter.check_key(("app-pair-peer", peer), 10)
+        paired = store.redeem_app_pairing_code(payload.code, payload.device_name, config.owner_id)
+        if paired is None:
+            raise HTTPException(401, "Код недействителен.")
+        return {"token": paired["token"], "user_id": paired["user_id"],
+                "device_id": paired["device_id"], "device_name": paired["device_name"]}
+
+    @app.delete("/api/app/session")
+    async def revoke_own_app_session(request: Request, user_id=Depends(authenticated_user)):
+        token = getattr(request.state, "app_token", None)
+        if not token or not store.revoke_app_token(token):
+            raise HTTPException(401, "Нужна авторизация.")
+        return Response(status_code=204)
 
     @app.get("/api/me")
     async def me(response: Response, user_id=Depends(authenticated_user)):

@@ -308,6 +308,22 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         await self.bot.handle(self.callback("cancel"))
         self.assertIsNone(self.bot.session)
 
+    async def test_app_code_and_device_revoke_stay_with_the_requesting_user(self):
+        await self.bot.handle(self.message("/app", mid=1))
+        notice = [params["text"] for method, params in self.telegram.calls if method == "sendMessage"][-1]
+        self.assertIn("10 минут", notice)
+        code = notice.split("Код для приложения: ", 1)[1].splitlines()[0]
+        paired = self.store.redeem_app_pairing_code(code, "iPhone", 42)
+        self.assertEqual(paired["user_id"], 42)
+        await self.bot.handle(self.message("/devices", mid=2))
+        devices = [params["text"] for method, params in self.telegram.calls if method == "sendMessage"][-1]
+        self.assertIn("iPhone", devices)
+        await self.bot.handle(self.message(f"/unpair {paired['device_id']}", mid=3))
+        self.assertIsNone(self.store.user_for_app_token(paired["token"]))
+        await self.bot.handle(self.message("/app", user=43, chat=43, mid=4))
+        stranger = [params["text"] for method, params in self.telegram.calls if method == "sendMessage"]
+        self.assertFalse(any("Код для приложения" in text for text in stranger[-1:]))
+
     async def test_owner_can_allow_revoke_and_keep_user_states_isolated(self):
         await self.bot.handle(self.message("/allow 43", mid=1))
         self.assertTrue(self.store.is_allowed(43, 42))

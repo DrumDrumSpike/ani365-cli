@@ -1,5 +1,7 @@
+import hashlib
 import json
 import os
+import secrets
 import sqlite3
 import time
 from pathlib import Path
@@ -10,7 +12,9 @@ from .episodes import episode_sort_value, is_extra_episode
 
 
 HENTAI_SERIES_OFFSET = 1_000_000_000_000
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
+APP_CODE_TTL = 10 * 60
+_APP_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
 class StateError(ValueError):
@@ -186,6 +190,11 @@ class Store:
             with self.db:
                 self._create_v21()
                 self.db.execute("PRAGMA user_version = 21")
+            version = 21
+        if version < 22:
+            with self.db:
+                self._create_v22()
+                self.db.execute("PRAGMA user_version = 22")
 
     def _create_v20(self):
         """Remember the studio and quality chosen for a series, not one episode id."""
@@ -213,6 +222,31 @@ class Store:
         if "unseen_release" not in columns:
             self.db.execute(
                 "ALTER TABLE watchlist ADD COLUMN unseen_release INTEGER NOT NULL DEFAULT 0")
+
+    def _create_v22(self):
+        """One-time app codes and hashed device tokens. Existing rows stay untouched."""
+        self.db.execute("""
+            CREATE TABLE IF NOT EXISTS app_pairing_codes (
+                id INTEGER PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                code_hash TEXT NOT NULL UNIQUE,
+                created_at REAL NOT NULL,
+                expires_at REAL NOT NULL,
+                used_at REAL,
+                invalidated INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        self.db.execute("""
+            CREATE TABLE IF NOT EXISTS app_device_tokens (
+                id INTEGER PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                device_name TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                last_used_at REAL,
+                revoked_at REAL
+            )
+        """)
 
     def seasonal_snapshot(self):
         row = self.db.execute("SELECT payload FROM seasonal_catalog WHERE id=1").fetchone()
@@ -1971,6 +2005,129 @@ class Store:
             self.db.execute("DELETE FROM watch_episode_state WHERE user_id=?", (user_id,))
             self.db.execute("UPDATE watchlist SET notifications_enabled=0, notification_baselined=0 "
                             "WHERE user_id=?", (user_id,))
+        return cursor.rowcount > 0
+
+    @staticmethod
+    def _app_secret_hash(value):
+        return hashlib.sha256(str(value).encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def normalize_app_code(code):
+        text = "".join(str(code or "").split()).upper()
+        if len(text) != 8 or any(char not in _APP_CODE_ALPHABET for char in text):
+            return ""
+        return text
+
+    def issue_app_pairing_code(self, user_id, now=None):
+        """Create one short-lived code and invalidate this user's previous unused code."""
+        user_id = self._positive_id(user_id, "user_id")
+        moment = self._now(now)
+        code = "".join(secrets.choice(_APP_CODE_ALPHABET) for _ in range(8))
+        with self.db:
+            self.db.execute("""
+                UPDATE app_pairing_codes SET invalidated=1
+                WHERE user_id=? AND used_at IS NULL AND invalidated=0
+            """, (user_id,))
+            self.db.execute("""
+                INSERT INTO app_pairing_codes(user_id, code_hash, created_at, expires_at)
+                VALUES (?, ?, ?, ?)
+            """, (user_id, self._app_secret_hash(code), moment, moment + APP_CODE_TTL))
+        return code
+
+    def app_codes_issued_since(self, user_id, since):
+        user_id = self._positive_id(user_id, "user_id")
+        row = self.db.execute("""
+            SELECT COUNT(*) FROM app_pairing_codes WHERE user_id=? AND created_at>=?
+        """, (user_id, float(since))).fetchone()
+        return int(row[0])
+
+    def redeem_app_pairing_code(self, code, device_name, owner_id, now=None):
+        """Consume one unused code and return a device token once. Failures look the same."""
+        normalized = self.normalize_app_code(code)
+        if not normalized:
+            return None
+        owner_id = self._positive_id(owner_id, "owner_id")
+        moment = self._now(now)
+        name = " ".join(str(device_name or "").split())[:80] or "Устройство"
+        token = secrets.token_urlsafe(32)
+        with self.db:
+            row = self.db.execute("""
+                SELECT id, user_id FROM app_pairing_codes
+                WHERE code_hash=? AND used_at IS NULL AND invalidated=0 AND expires_at>?
+            """, (self._app_secret_hash(normalized), moment)).fetchone()
+            if row is None:
+                return None
+            cursor = self.db.execute("""
+                UPDATE app_pairing_codes SET used_at=?
+                WHERE id=? AND used_at IS NULL AND invalidated=0 AND expires_at>?
+            """, (moment, row[0], moment))
+            if cursor.rowcount != 1:
+                return None
+            user_id = int(row[1])
+            if not self.is_allowed(user_id, owner_id):
+                return None
+            insert = self.db.execute("""
+                INSERT INTO app_device_tokens(user_id, token_hash, device_name, created_at, last_used_at)
+                VALUES (?, ?, ?, ?, ?)
+            """, (user_id, self._app_secret_hash(token), name, moment, moment))
+            device_id = int(insert.lastrowid)
+        return {"token": token, "user_id": user_id, "device_id": device_id, "device_name": name}
+
+    def user_for_app_token(self, token, now=None):
+        if not isinstance(token, str) or not token or len(token) > 200:
+            return None
+        moment = self._now(now)
+        digest = self._app_secret_hash(token)
+        row = self.db.execute("""
+            SELECT id, user_id FROM app_device_tokens
+            WHERE token_hash=? AND revoked_at IS NULL
+        """, (digest,)).fetchone()
+        if row is None:
+            return None
+        with self.db:
+            self.db.execute(
+                "UPDATE app_device_tokens SET last_used_at=? WHERE id=? AND revoked_at IS NULL",
+                (moment, row[0]))
+        return int(row[1])
+
+    def list_app_devices(self, user_id):
+        user_id = self._positive_id(user_id, "user_id")
+        rows = self.db.execute("""
+            SELECT id, device_name, created_at, last_used_at
+            FROM app_device_tokens
+            WHERE user_id=? AND revoked_at IS NULL
+            ORDER BY id
+        """, (user_id,)).fetchall()
+        return [{"id": row[0], "device_name": row[1], "created_at": row[2], "last_used_at": row[3]}
+                for row in rows]
+
+    def revoke_app_device(self, user_id, device_id, now=None):
+        user_id = self._positive_id(user_id, "user_id")
+        device_id = self._positive_id(device_id, "device_id")
+        with self.db:
+            cursor = self.db.execute("""
+                UPDATE app_device_tokens SET revoked_at=?
+                WHERE id=? AND user_id=? AND revoked_at IS NULL
+            """, (self._now(now), device_id, user_id))
+        return cursor.rowcount > 0
+
+    def revoke_all_app_devices(self, user_id, now=None):
+        user_id = self._positive_id(user_id, "user_id")
+        with self.db:
+            cursor = self.db.execute("""
+                UPDATE app_device_tokens SET revoked_at=?
+                WHERE user_id=? AND revoked_at IS NULL
+            """, (self._now(now), user_id))
+        return cursor.rowcount
+
+    def revoke_app_token(self, token, now=None):
+        if not isinstance(token, str) or not token:
+            return False
+        with self.db:
+            cursor = self.db.execute("""
+                UPDATE app_device_tokens SET revoked_at=?
+                WHERE token_hash=? AND revoked_at IS NULL
+            """, (self._now(now), self._app_secret_hash(token)))
         return cursor.rowcount > 0
 
     def list_allowed_users(self, owner_id):
