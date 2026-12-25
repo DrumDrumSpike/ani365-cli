@@ -339,6 +339,7 @@ class Bot:
                     "Напиши название аниме, затем выбери тайтл, серию, тип просмотра, перевод и качество.\n"
                     "После выбора качества я соберу и отправлю MKV.\n"
                     "/watching — список «Смотрю»; /notifications — настройки уведомлений.\n"
+                    "/app — код для приложения; /devices — подключённые устройства.\n"
                     "/auth — состояние Anime365; /logout — очистить меню; /cancel — очистить меню.")
                 if user_id == self.config.owner_id:
                     help_text += "\n/allow <id>, /revoke <id>, /users — управление allowlist."
@@ -348,6 +349,44 @@ class Bot:
                         "text": "Открыть каталог", "web_app": {"url": self.config.mini_app_url}
                     }]]}
                 await self.notice(help_text, MENU_TTL, user_id, markup)
+            return
+        if command == "/app":
+            if self.store.app_codes_issued_since(user_id, time.time() - 10 * 60) >= 5:
+                await self.notice("Слишком много кодов. Подожди несколько минут.", user_id=user_id)
+                return
+            code = self.store.issue_app_pairing_code(user_id)
+            await self.notice(
+                f"Код для приложения: {code}\n"
+                "Он действует 10 минут и сработает один раз. Новый код отменяет предыдущий.\n"
+                "Введи его в приложении. Список устройств: /devices.",
+                user_id=user_id)
+            return
+        if command == "/devices":
+            devices = self.store.list_app_devices(user_id)
+            if not devices:
+                await self.notice("Подключённых устройств нет. Код выдаёт /app.", user_id=user_id)
+                return
+            lines = ["Подключённые устройства:"]
+            for device in devices:
+                lines.append(f"{device['id']}. {device['device_name']}")
+            lines.append("Отключить одно: /unpair номер. Все сразу: /unpair all.")
+            await self.notice("\n".join(lines), user_id=user_id)
+            return
+        if command == "/unpair":
+            argument = self._argument(text).casefold()
+            if argument == "all":
+                count = self.store.revoke_all_app_devices(user_id)
+                await self.notice(
+                    "Все устройства отключены." if count else "Подключённых устройств нет.",
+                    user_id=user_id)
+                return
+            if not argument.isdigit() or int(argument) <= 0:
+                await self.notice("Использование: /unpair номер или /unpair all", user_id=user_id)
+                return
+            removed = self.store.revoke_app_device(user_id, int(argument))
+            await self.notice(
+                "Устройство отключено." if removed else "Такого устройства нет.",
+                user_id=user_id)
             return
         if command == "/watching":
             if not self._anime_token(user_id):
