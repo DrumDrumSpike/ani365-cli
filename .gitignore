@@ -17,4 +17,10 @@ document-api/document.yaml
 debug
 debug/
 web-static for bot/
+ios/Pods/
+ios/DerivedData/
+ios/**/xcuserdata/
+ios/Stub/media/
+*.xcuserstate
+
 web-static for bot

@@ -1,0 +1,47 @@
+name: Ani365
+options:
+  bundleIdPrefix: app.ani365
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  developmentLanguage: ru
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: NO
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_IDENTITY: ""
+targets:
+  Ani365:
+    type: application
+    platform: iOS
+    sources:
+      - path: Ani365
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.ani365.client
+        PRODUCT_NAME: Ani365
+        INFOPLIST_FILE: Ani365/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+    scheme:
+      testTargets:
+        - Ani365Tests
+  Ani365Tests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Ani365Tests
+    dependencies:
+      - target: Ani365
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.ani365.client.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Ani365.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Ani365"
+        BUNDLE_LOADER: "$(TEST_HOST)"
